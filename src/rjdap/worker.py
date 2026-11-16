@@ -1,0 +1,357 @@
+"""Worker compute node UDP client for RJDAP-LF v1."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import socket
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+from .protocol import (
+    MAX_DATAGRAM_SIZE,
+    AckResultPayload,
+    Flag,
+    HeartbeatPayload,
+    MessageType,
+    PacketLogger,
+    ProtocolError,
+    RJDAPPacket,
+    TaskDispatchPayload,
+    TaskResultPayload,
+    WorkerJoinPayload,
+    execute_task_computation,
+)
+
+
+@dataclass
+class PendingResultEntry:
+    task_id: int
+    attempt_num: int
+    fence_token: int
+    result: TaskResultPayload
+    last_sent_at: float
+    retransmissions: int = 0
+
+
+class WorkerNodeClient:
+    """Stateless-task UDP worker node with local result retention and ACK-driven cache eviction."""
+
+    def __init__(
+        self,
+        worker_id: int,
+        server_host: str = "127.0.0.1",
+        server_port: int = 9999,
+        bind_host: str = "127.0.0.1",
+        bind_port: int = 0,
+        retransmit_ms: int = 100,
+        heartbeat_ms: int = 500,
+        log_path: Optional[Path] = None,
+        summary_path: Optional[Path] = None,
+    ) -> None:
+        if not (1 <= worker_id <= 0xFFFF):
+            raise ValueError("worker_id must be in 1..65535")
+
+        self.worker_id = worker_id
+        self.server_addr = (server_host, server_port)
+        self.retransmit_sec = retransmit_ms / 1000.0
+        self.heartbeat_sec = heartbeat_ms / 1000.0
+        self.summary_path = summary_path
+
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind((bind_host, bind_port))
+        self.sock.settimeout(0.02)
+        self.bound_address: tuple[str, int] = self.sock.getsockname()
+
+        self.logger = PacketLogger(role=f"WORKER_{worker_id}", log_path=log_path)
+
+        self.registered: bool = False
+        self.should_stop: bool = False
+        self.last_join_sent: float = 0.0
+        self.last_heartbeat_sent: float = 0.0
+
+        # Retained computed results keyed by task_id so retransmitted dispatches
+        # or lost ACK_RESULT packets do not trigger redundant physical re-execution.
+        self.completed_cache: dict[int, TaskResultPayload] = {}
+        self.unacked_results: dict[int, PendingResultEntry] = {}
+
+        self.tasks_executed: int = 0
+        self.acks_received: int = 0
+        self.result_retransmissions: int = 0
+        self.malformed_packets_dropped: int = 0
+        self.compute_time_ns_total: int = 0
+
+    def _send_packet(self, packet: RJDAPPacket, note: str = "") -> None:
+        raw = packet.to_bytes()
+        self.sock.sendto(raw, self.server_addr)
+        self.logger.log_packet(
+            direction="TX",
+            src=self.bound_address,
+            dst=self.server_addr,
+            packet=packet,
+            raw_len=len(raw),
+            status="OK",
+            note=note,
+        )
+
+    def send_worker_join(self, is_retry: bool = False) -> None:
+        join_payload = WorkerJoinPayload(
+            capabilities=1,
+            max_concurrency=1,
+            listen_port=self.bound_address[1],
+        )
+        flags = Flag.SYN | (Flag.RETRANSMIT if is_retry else Flag.NONE)
+        pkt = RJDAPPacket(
+            msg_type=MessageType.WORKER_JOIN,
+            flags=flags,
+            worker_id=self.worker_id,
+            task_id=0,
+            attempt_num=0,
+            fence_token=0,
+            payload=join_payload.pack(),
+        )
+        self.last_join_sent = time.monotonic()
+        self._send_packet(pkt, note="WORKER_JOIN_SYN")
+
+    def send_heartbeat(self) -> None:
+        now_ms = int(time.monotonic() * 1000) & 0xFFFFFFFF
+        hb = HeartbeatPayload(timestamp_ms=now_ms, active_task_id=0, load_pct=0)
+        pkt = RJDAPPacket(
+            msg_type=MessageType.HEARTBEAT,
+            flags=Flag.NONE,
+            worker_id=self.worker_id,
+            task_id=0,
+            attempt_num=0,
+            fence_token=0,
+            payload=hb.pack(),
+        )
+        self.last_heartbeat_sent = time.monotonic()
+        self._send_packet(pkt, note="WORKER_HEARTBEAT")
+
+    def handle_datagram(self, raw: bytes, addr: tuple[str, int]) -> None:
+        try:
+            packet = RJDAPPacket.from_bytes(raw)
+        except ProtocolError as exc:
+            self.malformed_packets_dropped += 1
+            self.logger.log_packet(
+                direction="RX",
+                src=addr,
+                dst=self.bound_address,
+                packet=None,
+                raw_len=len(raw),
+                status="DROP_MALFORMED",
+                note=str(exc),
+            )
+            return
+
+        if packet.worker_id != self.worker_id:
+            self.malformed_packets_dropped += 1
+            self.logger.log_packet(
+                direction="RX",
+                src=addr,
+                dst=self.bound_address,
+                packet=packet,
+                raw_len=len(raw),
+                status="WRONG_WORKER_ID",
+            )
+            return
+
+        self.logger.log_packet(
+            direction="RX",
+            src=addr,
+            dst=self.bound_address,
+            packet=packet,
+            raw_len=len(raw),
+            status="VALID",
+        )
+
+        if packet.msg_type == MessageType.WORKER_JOIN and (packet.flags & Flag.ACK):
+            self.registered = True
+            self.last_heartbeat_sent = time.monotonic()
+        elif packet.msg_type == MessageType.HEARTBEAT:
+            if packet.flags & Flag.SHUTDOWN:
+                self.should_stop = True
+        elif packet.msg_type == MessageType.TASK_DISPATCH:
+            self._handle_task_dispatch(packet)
+        elif packet.msg_type == MessageType.ACK_RESULT:
+            self._handle_ack_result(packet)
+        else:
+            self.malformed_packets_dropped += 1
+
+    def _handle_task_dispatch(self, packet: RJDAPPacket) -> None:
+        try:
+            dispatch = TaskDispatchPayload.unpack(packet.payload)
+        except ProtocolError:
+            self.malformed_packets_dropped += 1
+            return
+
+        self.registered = True
+        task_id = packet.task_id
+
+        if task_id in self.completed_cache:
+            result_payload = self.completed_cache[task_id]
+            res_flags = Flag.RETRANSMIT
+        else:
+            t0 = time.perf_counter_ns()
+            result_payload = execute_task_computation(task_id=task_id, dispatch=dispatch)
+            self.compute_time_ns_total += time.perf_counter_ns() - t0
+            self.completed_cache[task_id] = result_payload
+            self.tasks_executed += 1
+            res_flags = Flag.NONE
+
+        now = time.monotonic()
+        self.unacked_results[task_id] = PendingResultEntry(
+            task_id=task_id,
+            attempt_num=packet.attempt_num,
+            fence_token=packet.fence_token,
+            result=result_payload,
+            last_sent_at=now,
+        )
+
+        res_pkt = RJDAPPacket(
+            msg_type=MessageType.TASK_RESULT,
+            flags=res_flags,
+            worker_id=self.worker_id,
+            task_id=task_id,
+            attempt_num=packet.attempt_num,
+            fence_token=packet.fence_token,
+            payload=result_payload.pack(),
+        )
+        self._send_packet(res_pkt, note="TASK_RESULT_SUBMIT")
+
+    def _handle_ack_result(self, packet: RJDAPPacket) -> None:
+        try:
+            _ack = AckResultPayload.unpack(packet.payload)
+        except ProtocolError:
+            self.malformed_packets_dropped += 1
+            return
+
+        self.acks_received += 1
+        self.unacked_results.pop(packet.task_id, None)
+
+    def _check_timers(self) -> None:
+        now = time.monotonic()
+        if not self.registered:
+            if (now - self.last_join_sent) >= self.retransmit_sec:
+                self.send_worker_join(is_retry=True)
+            return
+
+        for task_id, entry in list(self.unacked_results.items()):
+            if (now - entry.last_sent_at) >= self.retransmit_sec:
+                entry.last_sent_at = now
+                entry.retransmissions += 1
+                self.result_retransmissions += 1
+                pkt = RJDAPPacket(
+                    msg_type=MessageType.TASK_RESULT,
+                    flags=Flag.RETRANSMIT,
+                    worker_id=self.worker_id,
+                    task_id=entry.task_id,
+                    attempt_num=entry.attempt_num,
+                    fence_token=entry.fence_token,
+                    payload=entry.result.pack(),
+                )
+                self._send_packet(pkt, note=f"TASK_RESULT_RETX_{entry.retransmissions}")
+
+        if (now - self.last_heartbeat_sent) >= self.heartbeat_sec:
+            self.send_heartbeat()
+
+    def run(self, max_runtime_sec: float = 30.0) -> dict[str, object]:
+        start_wall = time.monotonic()
+        self.send_worker_join(is_retry=False)
+
+        try:
+            while not self.should_stop and (time.monotonic() - start_wall) < max_runtime_sec:
+                try:
+                    raw, addr = self.sock.recvfrom(MAX_DATAGRAM_SIZE + 64)
+                    self.handle_datagram(raw, addr)
+                except socket.timeout:
+                    pass
+                self._check_timers()
+        finally:
+            elapsed_ms = (time.monotonic() - start_wall) * 1000.0
+            compute_ms = self.compute_time_ns_total / 1_000_000.0
+            idle_ms = max(0.0, elapsed_ms - compute_ms)
+            summary = {
+                "worker_id": self.worker_id,
+                "registered": self.registered,
+                "tasks_executed": self.tasks_executed,
+                "acks_received": self.acks_received,
+                "result_retransmissions": self.result_retransmissions,
+                "malformed_packets_dropped": self.malformed_packets_dropped,
+                "compute_time_ms": round(compute_ms, 3),
+                "worker_idle_time_ms": round(idle_ms, 3),
+            }
+            if self.summary_path is not None:
+                self.summary_path.parent.mkdir(parents=True, exist_ok=True)
+                self.summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+            self.close()
+        return summary
+
+    def close(self) -> None:
+        self.logger.close()
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="RJDAP-LF v1 UDP Worker Client")
+    parser.add_argument("--worker-id", type=int, required=True, help="Unique 16-bit Worker ID")
+    parser.add_argument("--server-host", default="127.0.0.1", help="Command Hub IP address")
+    parser.add_argument("--server-port", type=int, default=9999, help="Command Hub UDP port")
+    parser.add_argument(
+        "--retransmit-ms",
+        type=int,
+        default=100,
+        help="Result retransmission timeout in ms (default: 100)",
+    )
+    parser.add_argument(
+        "--heartbeat-ms",
+        type=int,
+        default=500,
+        help="Heartbeat interval in ms (default: 500)",
+    )
+    parser.add_argument(
+        "--max-runtime",
+        type=float,
+        default=30.0,
+        help="Maximum worker runtime in seconds (default: 30.0)",
+    )
+    parser.add_argument(
+        "--log-file",
+        type=Path,
+        default=None,
+        help="Packet log file path (default: logs/worker_<id>.log)",
+    )
+    parser.add_argument(
+        "--summary-file",
+        type=Path,
+        default=None,
+        help="Optional JSON file path to write worker metrics summary",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    args = parse_args(argv)
+    log_path = args.log_file or Path(f"logs/worker_{args.worker_id}.log")
+    worker = WorkerNodeClient(
+        worker_id=args.worker_id,
+        server_host=args.server_host,
+        server_port=args.server_port,
+        retransmit_ms=args.retransmit_ms,
+        heartbeat_ms=args.heartbeat_ms,
+        log_path=log_path,
+        summary_path=args.summary_file,
+    )
+    summary = worker.run(max_runtime_sec=args.max_runtime)
+    print(f"[WORKER {args.worker_id}] Summary: {json.dumps(summary)}", flush=True)
+    return 0 if summary["registered"] and summary["tasks_executed"] > 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

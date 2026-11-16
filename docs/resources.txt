@@ -1,0 +1,5 @@
+https://www.rfc-editor.org/rfc/rfc768
+https://www.rfc-editor.org/rfc/rfc8085
+https://www.rfc-editor.org/rfc/rfc7252
+https://doi.org/10.1145/74851.74870
+https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html
