@@ -1,0 +1,10 @@
+{
+  "worker_id": 1,
+  "registered": true,
+  "tasks_executed": 253,
+  "acks_received": 253,
+  "result_retransmissions": 0,
+  "malformed_packets_dropped": 0,
+  "compute_time_ms": 14.62,
+  "worker_idle_time_ms": 594.38
+}

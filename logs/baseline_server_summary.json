@@ -1,0 +1,16 @@
+{
+  "total_tasks": 1000,
+  "committed_tasks": 1000,
+  "registered_workers": 4,
+  "total_completion_time_ms": 109.0,
+  "reassigned_task_count": 0,
+  "duplicate_results_dropped": 0,
+  "stale_results_fenced": 0,
+  "malformed_packets_dropped": 0,
+  "per_worker_completed": {
+    "1": 253,
+    "2": 250,
+    "3": 251,
+    "4": 246
+  }
+}
