@@ -4,6 +4,12 @@
 **Scenario:** Distributed Fleet Defense  
 **Phase 1 Demo Video:** [Watch Demo Video (MP4)](https://file.garden/aes656e9Ula7v5aX/demo%20record%20-%20compressed.mp4) (`https://file.garden/aes656e9Ula7v5aX/demo%20record%20-%20compressed.mp4`)
 
+## Further Illustration of the Protocol :
+
+
+https://github.com/user-attachments/assets/f92c9d05-3bf6-4fdd-bcb1-094fe255123b
+
+
 `RJDAP-LF v1` is a UDP-based job dispatch and result aggregation protocol written in Python 3 using only the standard library. A central Command Hub distributes 1,000 stateless SHA-256 range-scan tasks to a pool of worker nodes and tracks completions in an idempotent commit ledger (`IRCL`) with monotonic `Fence_Token` values so retransmissions or late worker results are never counted twice.
 
 ## Requirements
