@@ -9,7 +9,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from .protocol import (
     MAX_DATAGRAM_SIZE,
@@ -83,6 +83,12 @@ class WorkerNodeClient:
         self.result_retransmissions: int = 0
         self.malformed_packets_dropped: int = 0
         self.compute_time_ns_total: int = 0
+
+        # Active-session timing boundaries (high-resolution perf_counter_ns)
+        self.started_at_ns: Optional[int] = None
+        self.first_task_ns: Optional[int] = None
+        self.last_active_ns: Optional[int] = None
+        self.shutdown_ns: Optional[int] = None
 
     def _send_packet(self, packet: RJDAPPacket, note: str = "") -> None:
         raw = packet.to_bytes()
@@ -173,6 +179,7 @@ class WorkerNodeClient:
             self.last_heartbeat_sent = time.monotonic()
         elif packet.msg_type == MessageType.HEARTBEAT:
             if packet.flags & Flag.SHUTDOWN:
+                self.shutdown_ns = time.perf_counter_ns()
                 self.should_stop = True
         elif packet.msg_type == MessageType.TASK_DISPATCH:
             self._handle_task_dispatch(packet)
@@ -189,6 +196,10 @@ class WorkerNodeClient:
             return
 
         self.registered = True
+        dispatch_rx_ns = time.perf_counter_ns()
+        if self.first_task_ns is None:
+            self.first_task_ns = dispatch_rx_ns
+
         task_id = packet.task_id
 
         if task_id in self.completed_cache:
@@ -221,6 +232,7 @@ class WorkerNodeClient:
             payload=result_payload.pack(),
         )
         self._send_packet(res_pkt, note="TASK_RESULT_SUBMIT")
+        self.last_active_ns = time.perf_counter_ns()
 
     def _handle_ack_result(self, packet: RJDAPPacket) -> None:
         try:
@@ -231,6 +243,7 @@ class WorkerNodeClient:
 
         self.acks_received += 1
         self.unacked_results.pop(packet.task_id, None)
+        self.last_active_ns = time.perf_counter_ns()
 
     def _check_timers(self) -> None:
         now = time.monotonic()
@@ -258,8 +271,42 @@ class WorkerNodeClient:
         if (now - self.last_heartbeat_sent) >= self.heartbeat_sec:
             self.send_heartbeat()
 
-    def run(self, max_runtime_sec: float = 30.0) -> dict[str, object]:
+    def get_summary(self) -> dict[str, Any]:
+        now_ns = time.perf_counter_ns()
+        total_runtime_ms = (
+            max(0.0, (now_ns - self.started_at_ns) / 1_000_000.0)
+            if self.started_at_ns is not None
+            else 0.0
+        )
+        compute_ms = self.compute_time_ns_total / 1_000_000.0
+
+        # Active-session window runs from first TASK_DISPATCH reception until SHUTDOWN
+        # (falling back to last task/ACK activity if shutdown was not received).
+        if self.first_task_ns is not None:
+            session_end_ns = self.shutdown_ns or self.last_active_ns or now_ns
+            active_session_ns = max(0, session_end_ns - self.first_task_ns)
+            active_session_ms = active_session_ns / 1_000_000.0
+            idle_ms = max(0.0, active_session_ms - compute_ms)
+        else:
+            active_session_ms = 0.0
+            idle_ms = 0.0
+
+        return {
+            "worker_id": self.worker_id,
+            "registered": self.registered,
+            "tasks_executed": self.tasks_executed,
+            "acks_received": self.acks_received,
+            "result_retransmissions": self.result_retransmissions,
+            "malformed_packets_dropped": self.malformed_packets_dropped,
+            "compute_time_ms": round(compute_ms, 3),
+            "active_session_ms": round(active_session_ms, 3),
+            "worker_idle_time_ms": round(idle_ms, 3),
+            "total_runtime_ms": round(total_runtime_ms, 3),
+        }
+
+    def run(self, max_runtime_sec: float = 30.0) -> dict[str, Any]:
         start_wall = time.monotonic()
+        self.started_at_ns = time.perf_counter_ns()
         self.send_worker_join(is_retry=False)
 
         try:
@@ -271,19 +318,7 @@ class WorkerNodeClient:
                     pass
                 self._check_timers()
         finally:
-            elapsed_ms = (time.monotonic() - start_wall) * 1000.0
-            compute_ms = self.compute_time_ns_total / 1_000_000.0
-            idle_ms = max(0.0, elapsed_ms - compute_ms)
-            summary = {
-                "worker_id": self.worker_id,
-                "registered": self.registered,
-                "tasks_executed": self.tasks_executed,
-                "acks_received": self.acks_received,
-                "result_retransmissions": self.result_retransmissions,
-                "malformed_packets_dropped": self.malformed_packets_dropped,
-                "compute_time_ms": round(compute_ms, 3),
-                "worker_idle_time_ms": round(idle_ms, 3),
-            }
+            summary = self.get_summary()
             if self.summary_path is not None:
                 self.summary_path.parent.mkdir(parents=True, exist_ok=True)
                 self.summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")

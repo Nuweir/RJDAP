@@ -1,5 +1,14 @@
 """RJDAP-LF v1 package: Reliable Job Dispatch & Aggregation Protocol with Lease-Fenced Commit."""
 
+from .metrics import (
+    RUN_SUMMARY_COLUMNS,
+    TASK_DISTRIBUTION_COLUMNS,
+    build_run_summary_row,
+    compute_percentile,
+    export_run_summary_csv,
+    export_task_distribution_csv,
+    summarize_latencies,
+)
 from .protocol import (
     HEADER_FORMAT,
     HEADER_SIZE,
@@ -38,6 +47,13 @@ __all__ = [
     "TaskDispatchPayload",
     "TaskResultPayload",
     "WorkerJoinPayload",
+    "RUN_SUMMARY_COLUMNS",
+    "TASK_DISTRIBUTION_COLUMNS",
+    "build_run_summary_row",
     "compute_crc32",
+    "compute_percentile",
     "execute_task_computation",
+    "export_run_summary_csv",
+    "export_task_distribution_csv",
+    "summarize_latencies",
 ]

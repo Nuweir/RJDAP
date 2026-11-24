@@ -10,7 +10,13 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT / "src"))
+
+from rjdap.metrics import export_run_summary_csv
 
 
 def find_free_udp_port(host: str = "127.0.0.1") -> int:
@@ -26,14 +32,21 @@ def run_baseline(
     range_size: int = 64,
     seed: int = 2026,
     max_wait_sec: float = 25.0,
+    run_id: str = "baseline_1",
+    scenario: str = "baseline_local",
+    summary_csv: Optional[Path] = None,
+    tasks_csv: Optional[Path] = None,
+    append_summary: bool = False,
 ) -> int:
-    project_root = Path(__file__).resolve().parents[1]
+    project_root = PROJECT_ROOT
     src_dir = project_root / "src"
     logs_dir = project_root / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
 
     # Clean previous baseline artifacts in logs/
     for old_file in logs_dir.glob("baseline_*"):
+        if append_summary and summary_csv is not None and old_file.resolve() == summary_csv.resolve():
+            continue
         try:
             old_file.unlink()
         except OSError:
@@ -44,6 +57,8 @@ def run_baseline(
 
     server_log = logs_dir / "baseline_server.log"
     server_summary_file = logs_dir / "baseline_server_summary.json"
+    summary_csv_file = summary_csv or (logs_dir / "baseline_run_summary.csv")
+    tasks_csv_file = tasks_csv or (logs_dir / "baseline_tasks.csv")
 
     env = os.environ.copy()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -76,6 +91,12 @@ def run_baseline(
         str(server_log),
         "--summary-file",
         str(server_summary_file),
+        "--tasks-csv",
+        str(tasks_csv_file),
+        "--run-id",
+        run_id,
+        "--scenario",
+        scenario,
     ]
 
     print("======================================================================")
@@ -203,6 +224,7 @@ def run_baseline(
         failures.append("Server packet log is missing or empty.")
 
     total_worker_executed = 0
+    worker_summaries: list[dict[str, Any]] = []
     for wid, p, w_log, w_sum in worker_procs:
         if p.returncode != 0:
             failures.append(f"Worker {wid} exited with code {p.returncode}.")
@@ -212,6 +234,7 @@ def run_baseline(
             failures.append(f"Worker {wid} summary JSON is missing.")
         else:
             ws = json.loads(w_sum.read_text(encoding="utf-8"))
+            worker_summaries.append(ws)
             exec_cnt = int(ws.get("tasks_executed", 0))
             total_worker_executed += exec_cnt
             if exec_cnt <= 0:
@@ -219,20 +242,44 @@ def run_baseline(
             if int(ws.get("malformed_packets_dropped", 0)) != 0:
                 failures.append(f"Worker {wid} dropped malformed packets.")
 
+    if server_summary:
+        export_run_summary_csv(
+            summary_csv_file,
+            server_summary,
+            worker_summaries,
+            run_id=run_id,
+            scenario=scenario,
+            append=append_summary,
+        )
+
+    if not summary_csv_file.exists() or summary_csv_file.stat().st_size == 0:
+        failures.append("Per-run summary CSV was not generated.")
+    if not tasks_csv_file.exists() or tasks_csv_file.stat().st_size == 0:
+        failures.append("Per-task distribution CSV was not generated.")
+
     if total_worker_executed != total_tasks:
         failures.append(
             f"Sum of physical worker executions ({total_worker_executed}) != {total_tasks} "
             "(zero duplicate executions required on unimpaired baseline LAN)."
         )
 
+    mean_idle_ms = (
+        sum(float(ws.get("worker_idle_time_ms", 0.0)) for ws in worker_summaries) / len(worker_summaries)
+        if worker_summaries
+        else 0.0
+    )
+
     print("----------------------------------------------------------------------")
     print(f"Committed Tasks          : {committed} / {total_tasks}")
     print(f"Physical Executions      : {total_worker_executed}")
     print(f"Registered Workers       : {registered}")
     print(f"Total Completion Time    : {completion_ms:.3f} ms")
+    print(f"Mean Worker Idle Time    : {mean_idle_ms:.3f} ms")
     print(f"Reassigned Task Count    : {reassigned}")
     print(f"Duplicate Results Dropped: {duplicates}")
     print(f"Malformed Packets Dropped: {malformed}")
+    print(f"Run Summary CSV          : {summary_csv_file}")
+    print(f"Task Distribution CSV    : {tasks_csv_file}")
     print("----------------------------------------------------------------------")
 
     if failures:
@@ -250,8 +297,26 @@ def main() -> int:
     parser.add_argument("--workers", type=int, default=4, help="Number of concurrent workers (default: 4)")
     parser.add_argument("--tasks", type=int, default=1000, help="Number of tasks in queue (default: 1000)")
     parser.add_argument("--timeout-ms", type=int, default=200, help="Server timeout in ms (default: 200)")
+    parser.add_argument("--run-id", default="baseline_1", help="Run identifier for CSV export")
+    parser.add_argument("--scenario", default="baseline_local", help="Scenario label for CSV export")
+    parser.add_argument("--summary-csv", type=Path, default=None, help="Per-run summary CSV path")
+    parser.add_argument("--tasks-csv", type=Path, default=None, help="Per-task distribution CSV path")
+    parser.add_argument(
+        "--append-summary",
+        action="store_true",
+        help="Append row to summary CSV instead of overwriting",
+    )
     args = parser.parse_args()
-    return run_baseline(num_workers=args.workers, total_tasks=args.tasks, timeout_ms=args.timeout_ms)
+    return run_baseline(
+        num_workers=args.workers,
+        total_tasks=args.tasks,
+        timeout_ms=args.timeout_ms,
+        run_id=args.run_id,
+        scenario=args.scenario,
+        summary_csv=args.summary_csv,
+        tasks_csv=args.tasks_csv,
+        append_summary=args.append_summary,
+    )
 
 
 if __name__ == "__main__":

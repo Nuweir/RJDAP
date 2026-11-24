@@ -11,8 +11,13 @@ from collections import deque
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
+from .metrics import (
+    export_run_summary_csv,
+    export_task_distribution_csv,
+    summarize_latencies,
+)
 from .protocol import (
     MAX_DATAGRAM_SIZE,
     AckResultPayload,
@@ -43,6 +48,7 @@ class TaskRecord:
     attempt_num: int = 0
     fence_token: int = 0
     dispatched_at: float = 0.0
+    first_dispatched_at: Optional[float] = None
 
 
 @dataclass
@@ -53,6 +59,8 @@ class CommittedEntry:
     fence_token: int
     result: TaskResultPayload
     committed_at: float
+    first_dispatched_at: float
+    last_dispatched_at: float
 
 
 @dataclass
@@ -81,15 +89,24 @@ class CommandHubServer:
         seed: int = 2026,
         log_path: Optional[Path] = None,
         summary_path: Optional[Path] = None,
+        summary_csv_path: Optional[Path] = None,
+        tasks_csv_path: Optional[Path] = None,
+        run_id: str = "",
+        scenario: str = "baseline",
     ) -> None:
         self.host = host
         self.port = port
         self.total_tasks = total_tasks
         self.min_workers = min_workers
+        self.timeout_ms = timeout_ms
         self.timeout_sec = timeout_ms / 1000.0
         self.range_size = range_size
         self.seed = seed
         self.summary_path = summary_path
+        self.summary_csv_path = summary_csv_path
+        self.tasks_csv_path = tasks_csv_path
+        self.run_id = run_id
+        self.scenario = scenario
 
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind((self.host, self.port))
@@ -107,6 +124,10 @@ class CommandHubServer:
         self.duplicate_results_dropped: int = 0
         self.stale_results_fenced: int = 0
         self.malformed_packets_dropped: int = 0
+        self.packets_tx: int = 0
+        self.packets_rx: int = 0
+        self.bytes_tx: int = 0
+        self.bytes_rx: int = 0
         self.dispatch_started_at: Optional[float] = None
         self.completed_at: Optional[float] = None
 
@@ -129,6 +150,8 @@ class CommandHubServer:
     def _send_packet(self, packet: RJDAPPacket, dst: tuple[str, int], note: str = "") -> None:
         raw = packet.to_bytes()
         self.sock.sendto(raw, dst)
+        self.packets_tx += 1
+        self.bytes_tx += len(raw)
         self.logger.log_packet(
             direction="TX",
             src=self.bound_address,
@@ -140,6 +163,8 @@ class CommandHubServer:
         )
 
     def handle_datagram(self, raw: bytes, addr: tuple[str, int]) -> None:
+        self.packets_rx += 1
+        self.bytes_rx += len(raw)
         try:
             packet = RJDAPPacket.from_bytes(raw)
         except ProtocolError as exc:
@@ -306,6 +331,7 @@ class CommandHubServer:
         # Case 3: Valid current-lease result -> commit to IRCL
         now = time.monotonic()
         task.state = TaskState.COMMITTED
+        first_disp = task.first_dispatched_at if task.first_dispatched_at is not None else task.dispatched_at
         self.committed_ledger[task.task_id] = CommittedEntry(
             task_id=task.task_id,
             worker_id=packet.worker_id,
@@ -313,6 +339,8 @@ class CommandHubServer:
             fence_token=packet.fence_token,
             result=result_data,
             committed_at=now,
+            first_dispatched_at=first_disp,
+            last_dispatched_at=task.dispatched_at,
         )
 
         if session.active_task_id == task.task_id:
@@ -361,11 +389,14 @@ class CommandHubServer:
             if task.attempt_num >= 1:
                 self.reassigned_task_count += 1
 
+            now_disp = time.monotonic()
             task.attempt_num = min(255, task.attempt_num + 1)
             task.fence_token = min(255, task.fence_token + 1)
             task.state = TaskState.IN_FLIGHT
             task.assigned_worker = session.worker_id
-            task.dispatched_at = time.monotonic()
+            task.dispatched_at = now_disp
+            if task.first_dispatched_at is None:
+                task.first_dispatched_at = now_disp
             session.active_task_id = task.task_id
 
             dispatch_pkt = RJDAPPacket(
@@ -418,27 +449,89 @@ class CommandHubServer:
             )
             self._send_packet(pkt, session.address, note="SERVER_SHUTDOWN")
 
-    def get_summary(self) -> dict[str, object]:
+    def get_task_records(self) -> list[dict[str, Any]]:
+        """Return per-task commit and latency records sorted by task_id."""
+        origin = self.dispatch_started_at
+        records: list[dict[str, Any]] = []
+        for task_id in sorted(self.committed_ledger.keys()):
+            entry = self.committed_ledger[task_id]
+            first_offset_ms = (
+                max(0.0, (entry.first_dispatched_at - origin) * 1000.0)
+                if origin is not None
+                else 0.0
+            )
+            commit_offset_ms = (
+                max(0.0, (entry.committed_at - origin) * 1000.0)
+                if origin is not None
+                else 0.0
+            )
+            task_latency_ms = max(0.0, (entry.committed_at - entry.first_dispatched_at) * 1000.0)
+            final_attempt_latency_ms = max(
+                0.0, (entry.committed_at - entry.last_dispatched_at) * 1000.0
+            )
+            records.append(
+                {
+                    "run_id": self.run_id,
+                    "scenario": self.scenario,
+                    "task_id": entry.task_id,
+                    "worker_id": entry.worker_id,
+                    "attempt_num": entry.attempt_num,
+                    "fence_token": entry.fence_token,
+                    "was_reassigned": entry.attempt_num > 1,
+                    "first_dispatch_offset_ms": round(first_offset_ms, 3),
+                    "commit_offset_ms": round(commit_offset_ms, 3),
+                    "task_latency_ms": round(task_latency_ms, 3),
+                    "final_attempt_latency_ms": round(final_attempt_latency_ms, 3),
+                    "compute_time_us": entry.result.compute_time_us,
+                    "matched_count": entry.result.matched_count,
+                    "best_nonce": entry.result.best_nonce,
+                    "digest_head": entry.result.digest_head,
+                }
+            )
+        return records
+
+    def get_summary(self) -> dict[str, Any]:
         total_time_ms = 0.0
         if self.dispatch_started_at is not None and self.completed_at is not None:
             total_time_ms = round((self.completed_at - self.dispatch_started_at) * 1000.0, 3)
+
+        committed_count = len(self.committed_ledger)
+        throughput = (
+            round(committed_count / (total_time_ms / 1000.0), 3) if total_time_ms > 0.0 else 0.0
+        )
+
+        latencies_ms = [
+            max(0.0, (entry.committed_at - entry.first_dispatched_at) * 1000.0)
+            for entry in self.committed_ledger.values()
+        ]
+        latency_stats = summarize_latencies(latencies_ms)
 
         per_worker_completed = {
             str(wid): session.completed_count for wid, session in sorted(self.workers.items())
         }
         return {
             "total_tasks": self.total_tasks,
-            "committed_tasks": len(self.committed_ledger),
+            "committed_tasks": committed_count,
+            "min_workers": self.min_workers,
             "registered_workers": len(self.workers),
+            "timeout_ms": self.timeout_ms,
+            "range_size": self.range_size,
+            "seed": self.seed,
             "total_completion_time_ms": total_time_ms,
+            "throughput_tasks_per_sec": throughput,
             "reassigned_task_count": self.reassigned_task_count,
             "duplicate_results_dropped": self.duplicate_results_dropped,
             "stale_results_fenced": self.stale_results_fenced,
             "malformed_packets_dropped": self.malformed_packets_dropped,
+            **latency_stats,
+            "packets_tx": self.packets_tx,
+            "packets_rx": self.packets_rx,
+            "bytes_tx": self.bytes_tx,
+            "bytes_rx": self.bytes_rx,
             "per_worker_completed": per_worker_completed,
         }
 
-    def run_until_complete(self, max_runtime_sec: float = 30.0) -> dict[str, object]:
+    def run_until_complete(self, max_runtime_sec: float = 30.0) -> dict[str, Any]:
         start_wall = time.monotonic()
         try:
             while (time.monotonic() - start_wall) < max_runtime_sec:
@@ -458,6 +551,22 @@ class CommandHubServer:
             if self.summary_path is not None:
                 self.summary_path.parent.mkdir(parents=True, exist_ok=True)
                 self.summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+            if self.summary_csv_path is not None:
+                export_run_summary_csv(
+                    self.summary_csv_path,
+                    summary,
+                    run_id=self.run_id,
+                    scenario=self.scenario,
+                    append=True,
+                )
+            if self.tasks_csv_path is not None:
+                export_task_distribution_csv(
+                    self.tasks_csv_path,
+                    self.get_task_records(),
+                    run_id=self.run_id,
+                    scenario=self.scenario,
+                    append=False,
+                )
             self.close()
         return summary
 
@@ -506,6 +615,28 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         default=None,
         help="Optional JSON file path to write final metrics summary",
     )
+    parser.add_argument(
+        "--summary-csv",
+        type=Path,
+        default=None,
+        help="Optional CSV file path to append per-run summary metrics",
+    )
+    parser.add_argument(
+        "--tasks-csv",
+        type=Path,
+        default=None,
+        help="Optional CSV file path to write per-task distribution metrics",
+    )
+    parser.add_argument(
+        "--run-id",
+        default="",
+        help="Optional run identifier recorded in CSV exports",
+    )
+    parser.add_argument(
+        "--scenario",
+        default="baseline",
+        help="Scenario label recorded in CSV exports (default: baseline)",
+    )
     return parser.parse_args(argv)
 
 
@@ -521,6 +652,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         seed=args.seed,
         log_path=args.log_file,
         summary_path=args.summary_file,
+        summary_csv_path=args.summary_csv,
+        tasks_csv_path=args.tasks_csv,
+        run_id=args.run_id,
+        scenario=args.scenario,
     )
     print(
         f"[SERVER] Listening on {server.bound_address[0]}:{server.bound_address[1]} "

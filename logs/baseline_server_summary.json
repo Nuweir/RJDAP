@@ -1,16 +1,30 @@
 {
   "total_tasks": 1000,
   "committed_tasks": 1000,
+  "min_workers": 4,
   "registered_workers": 4,
-  "total_completion_time_ms": 109.0,
+  "timeout_ms": 200,
+  "range_size": 64,
+  "seed": 2026,
+  "total_completion_time_ms": 195.913,
+  "throughput_tasks_per_sec": 5104.307,
   "reassigned_task_count": 0,
   "duplicate_results_dropped": 0,
   "stale_results_fenced": 0,
   "malformed_packets_dropped": 0,
+  "mean_task_latency_ms": 0.733,
+  "p50_task_latency_ms": 0.723,
+  "p95_task_latency_ms": 0.895,
+  "p99_task_latency_ms": 1.154,
+  "max_task_latency_ms": 2.066,
+  "packets_tx": 2008,
+  "packets_rx": 1004,
+  "bytes_tx": 60224,
+  "bytes_rx": 36096,
   "per_worker_completed": {
-    "1": 253,
+    "1": 251,
     "2": 250,
-    "3": 251,
-    "4": 246
+    "3": 250,
+    "4": 249
   }
 }

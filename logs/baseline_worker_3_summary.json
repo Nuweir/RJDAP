@@ -1,10 +1,12 @@
 {
   "worker_id": 3,
   "registered": true,
-  "tasks_executed": 251,
-  "acks_received": 251,
+  "tasks_executed": 250,
+  "acks_received": 250,
   "result_retransmissions": 0,
   "malformed_packets_dropped": 0,
-  "compute_time_ms": 15.231,
-  "worker_idle_time_ms": 593.769
+  "compute_time_ms": 17.835,
+  "active_session_ms": 195.911,
+  "worker_idle_time_ms": 178.075,
+  "total_runtime_ms": 196.636
 }
