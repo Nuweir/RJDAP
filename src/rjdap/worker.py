@@ -7,19 +7,24 @@ import json
 import socket
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional
 
 from .protocol import (
+    FRAG_BUFFER_TTL_SEC,
     MAX_DATAGRAM_SIZE,
     AckResultPayload,
     Flag,
+    FragmentReassembler,
+    FragmentStats,
     HeartbeatPayload,
     MessageType,
+    MessageView,
     PacketLogger,
     ProtocolError,
     RJDAPPacket,
+    ReassembledMessage,
     TaskDispatchPayload,
     TaskResultPayload,
     WorkerJoinPayload,
@@ -67,6 +72,12 @@ class WorkerNodeClient:
         self.bound_address: tuple[str, int] = self.sock.getsockname()
 
         self.logger = PacketLogger(role=f"WORKER_{worker_id}", log_path=log_path)
+
+        self.fragment_stats = FragmentStats()
+        self.fragment_reassembler = FragmentReassembler(
+            ttl_sec=FRAG_BUFFER_TTL_SEC,
+            stats=self.fragment_stats,
+        )
 
         self.registered: bool = False
         self.should_stop: bool = False
@@ -208,6 +219,36 @@ class WorkerNodeClient:
             )
             return
 
+        if packet.flags & Flag.FRAG_MORE:
+            try:
+                reassembled = self.fragment_reassembler.add(packet)
+            except ProtocolError as exc:
+                self.malformed_packets_dropped += 1
+                self.logger.log_packet(
+                    direction="RX",
+                    src=addr,
+                    dst=self.bound_address,
+                    packet=packet,
+                    raw_len=len(raw),
+                    status="DROP_MALFORMED",
+                    note=str(exc),
+                )
+                return
+            if reassembled is None:
+                self.logger.log_packet(
+                    direction="RX",
+                    src=addr,
+                    dst=self.bound_address,
+                    packet=packet,
+                    raw_len=len(raw),
+                    status="VALID",
+                    note=self.fragment_reassembler.last_outcome,
+                )
+                return
+            message: MessageView = reassembled
+        else:
+            message = MessageView.from_packet(packet)
+
         self.logger.log_packet(
             direction="RX",
             src=addr,
@@ -215,25 +256,33 @@ class WorkerNodeClient:
             packet=packet,
             raw_len=len(raw),
             status="VALID",
+            note=(
+                self.fragment_reassembler.last_outcome
+                if isinstance(message, ReassembledMessage)
+                else ""
+            ),
         )
 
-        if packet.msg_type == MessageType.WORKER_JOIN and (packet.flags & Flag.ACK):
+        if message.msg_type == MessageType.WORKER_JOIN and (message.flags & Flag.ACK):
             self.registered = True
             self.last_heartbeat_sent = time.monotonic()
-        elif packet.msg_type == MessageType.HEARTBEAT:
-            if packet.flags & Flag.SHUTDOWN:
+        elif message.msg_type == MessageType.HEARTBEAT:
+            if message.flags & Flag.SHUTDOWN:
                 self.shutdown_ns = time.perf_counter_ns()
                 self.should_stop = True
-        elif packet.msg_type == MessageType.TASK_DISPATCH:
-            self._handle_task_dispatch(packet)
-        elif packet.msg_type == MessageType.ACK_RESULT:
-            self._handle_ack_result(packet)
+        elif message.msg_type == MessageType.TASK_DISPATCH:
+            self._handle_task_dispatch(message)
+        elif message.msg_type == MessageType.ACK_RESULT:
+            self._handle_ack_result(message)
         else:
             self.malformed_packets_dropped += 1
 
-    def _handle_task_dispatch(self, packet: RJDAPPacket) -> None:
+    def _handle_task_dispatch(self, message: MessageView) -> None:
         try:
-            dispatch = TaskDispatchPayload.unpack(packet.payload)
+            if isinstance(message, ReassembledMessage):
+                dispatch, _blob = TaskDispatchPayload.unpack_prefix(message.payload)
+            else:
+                dispatch = TaskDispatchPayload.unpack(message.payload)
         except ProtocolError:
             self.malformed_packets_dropped += 1
             return
@@ -243,7 +292,7 @@ class WorkerNodeClient:
         if self.first_task_ns is None:
             self.first_task_ns = dispatch_rx_ns
 
-        task_id = packet.task_id
+        task_id = message.task_id
 
         if task_id in self.completed_cache:
             result_payload = self.completed_cache[task_id]
@@ -259,8 +308,8 @@ class WorkerNodeClient:
         now = time.monotonic()
         self.unacked_results[task_id] = PendingResultEntry(
             task_id=task_id,
-            attempt_num=packet.attempt_num,
-            fence_token=packet.fence_token,
+            attempt_num=message.attempt_num,
+            fence_token=message.fence_token,
             result=result_payload,
             last_sent_at=now,
         )
@@ -270,25 +319,26 @@ class WorkerNodeClient:
             flags=res_flags,
             worker_id=self.worker_id,
             task_id=task_id,
-            attempt_num=packet.attempt_num,
-            fence_token=packet.fence_token,
+            attempt_num=message.attempt_num,
+            fence_token=message.fence_token,
             payload=result_payload.pack(),
         )
         if self._send_packet(res_pkt, note="TASK_RESULT_SUBMIT"):
             self.last_active_ns = time.perf_counter_ns()
 
-    def _handle_ack_result(self, packet: RJDAPPacket) -> None:
+    def _handle_ack_result(self, message: MessageView) -> None:
         try:
-            _ack = AckResultPayload.unpack(packet.payload)
+            _ack = AckResultPayload.unpack(message.payload)
         except ProtocolError:
             self.malformed_packets_dropped += 1
             return
 
         self.acks_received += 1
-        self.unacked_results.pop(packet.task_id, None)
+        self.unacked_results.pop(message.task_id, None)
         self.last_active_ns = time.perf_counter_ns()
 
     def _check_timers(self) -> None:
+        self.fragment_reassembler.sweep()
         now = time.monotonic()
         if not self.registered:
             if (now - self.last_join_sent) >= self.retransmit_sec:
@@ -350,6 +400,7 @@ class WorkerNodeClient:
             "socket_send_errors": self.socket_send_errors,
             "socket_recv_errors": self.socket_recv_errors,
             "last_socket_error": self.last_socket_error,
+            **asdict(self.fragment_stats),
         }
 
     def run(self, max_runtime_sec: float = 30.0) -> dict[str, Any]:
