@@ -84,15 +84,57 @@ class WorkerNodeClient:
         self.malformed_packets_dropped: int = 0
         self.compute_time_ns_total: int = 0
 
+        # Socket-level resilience counters (P2-03). Incremented when sendto/recvfrom
+        # raise OSError; the worker keeps running and retries naturally.
+        self.socket_errors_handled: int = 0
+        self.socket_send_errors: int = 0
+        self.socket_recv_errors: int = 0
+        self.last_socket_error: Optional[str] = None
+
         # Active-session timing boundaries (high-resolution perf_counter_ns)
         self.started_at_ns: Optional[int] = None
         self.first_task_ns: Optional[int] = None
         self.last_active_ns: Optional[int] = None
         self.shutdown_ns: Optional[int] = None
 
-    def _send_packet(self, packet: RJDAPPacket, note: str = "") -> None:
+    @staticmethod
+    def _describe_socket_error(exc: OSError) -> str:
+        """Return an underscore-only token safe for the packet-log note grammar."""
+        winerror = getattr(exc, "winerror", None)
+        errno_val = getattr(exc, "errno", None)
+        name = type(exc).__name__
+        if winerror is not None:
+            return f"{name}_{winerror}"
+        if errno_val is not None:
+            return f"{name}_{errno_val}"
+        return name
+
+    def _note_socket_error(self, kind: str, exc: OSError) -> None:
+        self.socket_errors_handled += 1
+        if kind == "send":
+            self.socket_send_errors += 1
+        else:
+            self.socket_recv_errors += 1
+        self.last_socket_error = f"{kind}_{self._describe_socket_error(exc)}"
+
+    def _send_packet(self, packet: RJDAPPacket, note: str = "") -> bool:
         raw = packet.to_bytes()
-        self.sock.sendto(raw, self.server_addr)
+        try:
+            self.sock.sendto(raw, self.server_addr)
+        except OSError as exc:
+            self._note_socket_error("send", exc)
+            desc = self._describe_socket_error(exc)
+            err_note = f"{note}_SEND_ERROR_{desc}" if note else f"SEND_ERROR_{desc}"
+            self.logger.log_packet(
+                direction="TX",
+                src=self.bound_address,
+                dst=self.server_addr,
+                packet=packet,
+                raw_len=len(raw),
+                status="SEND_ERROR",
+                note=err_note,
+            )
+            return False
         self.logger.log_packet(
             direction="TX",
             src=self.bound_address,
@@ -102,6 +144,7 @@ class WorkerNodeClient:
             status="OK",
             note=note,
         )
+        return True
 
     def send_worker_join(self, is_retry: bool = False) -> None:
         join_payload = WorkerJoinPayload(
@@ -231,8 +274,8 @@ class WorkerNodeClient:
             fence_token=packet.fence_token,
             payload=result_payload.pack(),
         )
-        self._send_packet(res_pkt, note="TASK_RESULT_SUBMIT")
-        self.last_active_ns = time.perf_counter_ns()
+        if self._send_packet(res_pkt, note="TASK_RESULT_SUBMIT"):
+            self.last_active_ns = time.perf_counter_ns()
 
     def _handle_ack_result(self, packet: RJDAPPacket) -> None:
         try:
@@ -255,8 +298,7 @@ class WorkerNodeClient:
         for task_id, entry in list(self.unacked_results.items()):
             if (now - entry.last_sent_at) >= self.retransmit_sec:
                 entry.last_sent_at = now
-                entry.retransmissions += 1
-                self.result_retransmissions += 1
+                next_retx = entry.retransmissions + 1
                 pkt = RJDAPPacket(
                     msg_type=MessageType.TASK_RESULT,
                     flags=Flag.RETRANSMIT,
@@ -266,7 +308,9 @@ class WorkerNodeClient:
                     fence_token=entry.fence_token,
                     payload=entry.result.pack(),
                 )
-                self._send_packet(pkt, note=f"TASK_RESULT_RETX_{entry.retransmissions}")
+                if self._send_packet(pkt, note=f"TASK_RESULT_RETX_{next_retx}"):
+                    entry.retransmissions = next_retx
+                    self.result_retransmissions += 1
 
         if (now - self.last_heartbeat_sent) >= self.heartbeat_sec:
             self.send_heartbeat()
@@ -302,6 +346,10 @@ class WorkerNodeClient:
             "active_session_ms": round(active_session_ms, 3),
             "worker_idle_time_ms": round(idle_ms, 3),
             "total_runtime_ms": round(total_runtime_ms, 3),
+            "socket_errors_handled": self.socket_errors_handled,
+            "socket_send_errors": self.socket_send_errors,
+            "socket_recv_errors": self.socket_recv_errors,
+            "last_socket_error": self.last_socket_error,
         }
 
     def run(self, max_runtime_sec: float = 30.0) -> dict[str, Any]:
@@ -309,13 +357,22 @@ class WorkerNodeClient:
         self.started_at_ns = time.perf_counter_ns()
         self.send_worker_join(is_retry=False)
 
+        recv_error_streak = 0
         try:
             while not self.should_stop and (time.monotonic() - start_wall) < max_runtime_sec:
                 try:
                     raw, addr = self.sock.recvfrom(MAX_DATAGRAM_SIZE + 64)
-                    self.handle_datagram(raw, addr)
                 except socket.timeout:
-                    pass
+                    recv_error_streak = 0
+                except OSError as exc:
+                    recv_error_streak += 1
+                    self._note_socket_error("recv", exc)
+                    if recv_error_streak > 3:
+                        # Avoid a tight spin if recvfrom keeps failing instantly.
+                        time.sleep(min(0.05, 0.005 * recv_error_streak))
+                else:
+                    recv_error_streak = 0
+                    self.handle_datagram(raw, addr)
                 self._check_timers()
         finally:
             summary = self.get_summary()
