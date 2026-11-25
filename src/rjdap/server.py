@@ -8,7 +8,7 @@ import socket
 import sys
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
@@ -22,6 +22,7 @@ from .protocol import (
     MAX_DATAGRAM_SIZE,
     AckResultPayload,
     Flag,
+    FragmentStats,
     HeartbeatPayload,
     MessageType,
     PacketLogger,
@@ -30,6 +31,7 @@ from .protocol import (
     TaskDispatchPayload,
     TaskResultPayload,
     WorkerJoinPayload,
+    fragment_payload,
 )
 
 
@@ -49,6 +51,7 @@ class TaskRecord:
     fence_token: int = 0
     dispatched_at: float = 0.0
     first_dispatched_at: Optional[float] = None
+    dispatch_blob: bytes = b""
 
 
 @dataclass
@@ -115,6 +118,8 @@ class CommandHubServer:
 
         self.logger = PacketLogger(role="SERVER", log_path=log_path)
 
+        self.fragment_stats = FragmentStats()
+
         self.workers: dict[int, WorkerSession] = {}
         self.tasks: dict[int, TaskRecord] = {}
         self.pending_queue: deque[int] = deque()
@@ -147,7 +152,7 @@ class CommandHubServer:
             self.tasks[task_id] = TaskRecord(task_id=task_id, dispatch_payload=payload)
             self.pending_queue.append(task_id)
 
-    def _send_packet(self, packet: RJDAPPacket, dst: tuple[str, int], note: str = "") -> None:
+    def _send_packet(self, packet: RJDAPPacket, dst: tuple[str, int], note: str = "") -> bool:
         raw = packet.to_bytes()
         self.sock.sendto(raw, dst)
         self.packets_tx += 1
@@ -161,6 +166,7 @@ class CommandHubServer:
             status="OK",
             note=note,
         )
+        return True
 
     def handle_datagram(self, raw: bytes, addr: tuple[str, int]) -> None:
         self.packets_rx += 1
@@ -399,20 +405,22 @@ class CommandHubServer:
                 task.first_dispatched_at = now_disp
             session.active_task_id = task.task_id
 
-            dispatch_pkt = RJDAPPacket(
+            dispatch_bytes = task.dispatch_payload.pack() + task.dispatch_blob
+            note = f"DISPATCH_ATTEMPT_{task.attempt_num}_FENCE_{task.fence_token}"
+            dispatch_packets = fragment_payload(
                 msg_type=MessageType.TASK_DISPATCH,
+                payload=dispatch_bytes,
                 flags=Flag.RETRANSMIT if task.attempt_num > 1 else Flag.NONE,
                 worker_id=session.worker_id,
                 task_id=task.task_id,
                 attempt_num=task.attempt_num,
                 fence_token=task.fence_token,
-                payload=task.dispatch_payload.pack(),
+                stats=self.fragment_stats,
             )
-            self._send_packet(
-                dispatch_pkt,
-                session.address,
-                note=f"DISPATCH_ATTEMPT_{task.attempt_num}_FENCE_{task.fence_token}",
-            )
+            for dispatch_pkt in dispatch_packets:
+                if self._send_packet(dispatch_pkt, session.address, note=note):
+                    if dispatch_pkt.flags & Flag.FRAG_MORE:
+                        self.fragment_stats.fragments_sent += 1
 
     def _check_timeouts(self) -> None:
         if len(self.workers) < self.min_workers:
@@ -529,6 +537,7 @@ class CommandHubServer:
             "bytes_tx": self.bytes_tx,
             "bytes_rx": self.bytes_rx,
             "per_worker_completed": per_worker_completed,
+            **asdict(self.fragment_stats),
         }
 
     def run_until_complete(self, max_runtime_sec: float = 30.0) -> dict[str, Any]:
