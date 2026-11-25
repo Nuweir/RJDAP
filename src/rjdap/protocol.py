@@ -31,6 +31,15 @@ HEADER_SIZE: int = struct.calcsize(HEADER_FORMAT)  # 20 bytes
 MAX_PAYLOAD_SIZE: int = 512
 MAX_DATAGRAM_SIZE: int = HEADER_SIZE + MAX_PAYLOAD_SIZE  # 532 bytes
 
+FRAG_SUBHEADER_FORMAT: str = "!HH"
+FRAG_SUBHEADER_SIZE: int = struct.calcsize(FRAG_SUBHEADER_FORMAT)  # 4 bytes
+FRAGMENT_DATA_SIZE: int = MAX_PAYLOAD_SIZE - FRAG_SUBHEADER_SIZE  # 508 bytes
+MAX_FRAGMENT_COUNT: int = 64
+MAX_FRAGMENTED_PAYLOAD_SIZE: int = FRAGMENT_DATA_SIZE * MAX_FRAGMENT_COUNT  # 32512 bytes
+MAX_REASSEMBLY_BUFFERS: int = 16
+MAX_REASSEMBLY_TOMBSTONES: int = 16
+FRAG_BUFFER_TTL_SEC: float = 0.2
+
 
 class ProtocolError(ValueError):
     """Raised when an incoming or outgoing RJDAP-LF datagram violates protocol rules."""
@@ -204,6 +213,113 @@ class RJDAPPacket:
         )
 
 
+@dataclass
+class FragmentStats:
+    fragments_sent: int = 0
+    messages_fragmented: int = 0
+    fragments_received: int = 0
+    messages_reassembled: int = 0
+    fragments_dropped: int = 0
+    reassembly_timeouts: int = 0
+
+
+@dataclass(frozen=True)
+class MessageView:
+    msg_type: MessageType
+    flags: Flag
+    worker_id: int
+    task_id: int
+    attempt_num: int
+    fence_token: int
+    payload: bytes
+    version: int = PROTOCOL_VERSION
+    magic: int = PROTOCOL_MAGIC
+
+    @classmethod
+    def from_packet(cls, packet: RJDAPPacket) -> "MessageView":
+        return cls(
+            msg_type=packet.msg_type,
+            flags=packet.flags,
+            worker_id=packet.worker_id,
+            task_id=packet.task_id,
+            attempt_num=packet.attempt_num,
+            fence_token=packet.fence_token,
+            payload=packet.payload,
+            version=packet.version,
+            magic=packet.magic,
+        )
+
+
+@dataclass(frozen=True)
+class ReassembledMessage(MessageView):
+    pass
+
+
+def fragment_payload(
+    *,
+    msg_type: MessageType,
+    payload: bytes,
+    flags: Flag = Flag.NONE,
+    worker_id: int = 0,
+    task_id: int = 0,
+    attempt_num: int = 0,
+    fence_token: int = 0,
+    version: int = PROTOCOL_VERSION,
+    magic: int = PROTOCOL_MAGIC,
+    stats: Optional[FragmentStats] = None,
+) -> list[RJDAPPacket]:
+    """Split a logical payload into wire packets.
+
+    Payloads <= FRAGMENT_DATA_SIZE (508 B) return one packet and never carry FRAG_MORE.
+    Larger payloads set FRAG_MORE on EVERY fragment, including the last, and prefix each
+    chunk with a 4-byte !HH (index, total) sub-header.
+    """
+    base_flags = Flag(int(flags) & ~int(Flag.FRAG_MORE))
+    if len(payload) <= FRAGMENT_DATA_SIZE:
+        return [
+            RJDAPPacket(
+                msg_type=msg_type,
+                flags=base_flags,
+                worker_id=worker_id,
+                task_id=task_id,
+                attempt_num=attempt_num,
+                fence_token=fence_token,
+                payload=payload,
+                version=version,
+                magic=magic,
+            )
+        ]
+
+    if len(payload) > MAX_FRAGMENTED_PAYLOAD_SIZE:
+        raise ProtocolError(
+            f"Payload too large to fragment: {len(payload)} > {MAX_FRAGMENTED_PAYLOAD_SIZE}"
+        )
+
+    total = (len(payload) + FRAGMENT_DATA_SIZE - 1) // FRAGMENT_DATA_SIZE
+    packets: list[RJDAPPacket] = []
+    for index in range(total):
+        start = index * FRAGMENT_DATA_SIZE
+        end = min(start + FRAGMENT_DATA_SIZE, len(payload))
+        fragment_data = struct.pack(FRAG_SUBHEADER_FORMAT, index, total) + payload[start:end]
+        packets.append(
+            RJDAPPacket(
+                msg_type=msg_type,
+                flags=base_flags | Flag.FRAG_MORE,
+                worker_id=worker_id,
+                task_id=task_id,
+                attempt_num=attempt_num,
+                fence_token=fence_token,
+                payload=fragment_data,
+                version=version,
+                magic=magic,
+            )
+        )
+
+    if stats is not None:
+        stats.messages_fragmented += 1
+    return packets
+
+
 @dataclass(frozen=True)
 class WorkerJoinPayload:
     """Payload for WORKER_JOIN (4 bytes): !BBH."""
@@ -293,6 +409,12 @@ class TaskDispatchPayload:
             raise ProtocolError(f"Invalid TASK_DISPATCH range: [{start}, {end}]")
         return cls(range_start=start, range_end=end, target_prefix=prefix, seed=seed)
 
+    @classmethod
+    def unpack_prefix(cls, data: bytes) -> tuple["TaskDispatchPayload", bytes]:
+        if len(data) < cls.SIZE:
+            raise ProtocolError(f"TASK_DISPATCH payload must be at least {cls.SIZE} bytes, got {len(data)}")
+        return cls.unpack(data[:cls.SIZE]), data[cls.SIZE:]
+
 
 @dataclass(frozen=True)
 class TaskResultPayload:
@@ -353,6 +475,154 @@ class AckResultPayload:
             raise ProtocolError(f"ACK_RESULT payload must be {cls.SIZE} bytes, got {len(data)}")
         status, res, worker_id = struct.unpack(cls.FORMAT, data)
         return cls(status_code=status, committed_worker_id=worker_id, reserved=res)
+
+
+@dataclass
+class _FragmentBuffer:
+    total: int
+    fragments: dict[int, bytes]
+    created_ns: int
+    msg_type: MessageType
+    worker_id: int
+    task_id: int
+    attempt_num: int
+    fence_token: int
+    version: int
+    magic: int
+    saw_retransmit: bool
+
+
+class FragmentReassembler:
+    def __init__(
+        self,
+        ttl_sec: float = FRAG_BUFFER_TTL_SEC,
+        stats: Optional[FragmentStats] = None,
+    ) -> None:
+        self._buffers: dict[tuple[MessageType, int, int, int, int], _FragmentBuffer] = {}
+        self._completed: dict[tuple[MessageType, int, int, int, int], int] = {}
+        self._ttl_ns = int(ttl_sec * 1_000_000_000)
+        self.stats = stats if stats is not None else FragmentStats()
+        # Outcome of the most recent add(): FRAG_PARTIAL / FRAG_DUP / FRAG_TOMBSTONED / FRAG_COMPLETE.
+        self.last_outcome: str = ""
+
+    def add(
+        self,
+        packet: RJDAPPacket,
+        now_ns: Optional[int] = None,
+    ) -> Optional[ReassembledMessage]:
+        now = time.monotonic_ns() if now_ns is None else now_ns
+
+        if not (packet.flags & Flag.FRAG_MORE):
+            self.stats.fragments_dropped += 1
+            raise ProtocolError("Fragment packet is missing FRAG_MORE")
+
+        if len(packet.payload) < FRAG_SUBHEADER_SIZE:
+            self.stats.fragments_dropped += 1
+            raise ProtocolError("Fragment payload is shorter than the sub-header")
+
+        index, total = struct.unpack(
+            FRAG_SUBHEADER_FORMAT, packet.payload[:FRAG_SUBHEADER_SIZE]
+        )
+        if total < 1 or total > MAX_FRAGMENT_COUNT or index >= total:
+            self.stats.fragments_dropped += 1
+            raise ProtocolError(f"Invalid fragment index/total: {index}/{total}")
+
+        key = (
+            packet.msg_type,
+            packet.worker_id,
+            packet.task_id,
+            packet.attempt_num,
+            packet.fence_token,
+        )
+
+        completed_expiry = self._completed.get(key)
+        if completed_expiry is not None:
+            if now < completed_expiry:
+                self.stats.fragments_dropped += 1
+                self.last_outcome = "FRAG_TOMBSTONED"
+                return None
+            del self._completed[key]
+
+        buffer = self._buffers.get(key)
+        if buffer is None:
+            if len(self._buffers) >= MAX_REASSEMBLY_BUFFERS:
+                self.stats.fragments_dropped += 1
+                raise ProtocolError("Too many concurrent reassembly buffers")
+            buffer = _FragmentBuffer(
+                total=total,
+                fragments={},
+                created_ns=now,
+                msg_type=packet.msg_type,
+                worker_id=packet.worker_id,
+                task_id=packet.task_id,
+                attempt_num=packet.attempt_num,
+                fence_token=packet.fence_token,
+                version=packet.version,
+                magic=packet.magic,
+                saw_retransmit=bool(packet.flags & Flag.RETRANSMIT),
+            )
+            self._buffers[key] = buffer
+        elif buffer.total != total:
+            self.stats.fragments_dropped += 1
+            raise ProtocolError(
+                f"Inconsistent fragment total for existing buffer: {buffer.total} != {total}"
+            )
+
+        chunk = packet.payload[FRAG_SUBHEADER_SIZE:]
+        if index in buffer.fragments:
+            self.stats.fragments_dropped += 1
+            if buffer.fragments[index] != chunk:
+                raise ProtocolError(f"Conflicting duplicate fragment index: {index}")
+            self.last_outcome = "FRAG_DUP"
+            return None
+
+        buffer.fragments[index] = chunk
+        buffer.saw_retransmit = buffer.saw_retransmit or bool(packet.flags & Flag.RETRANSMIT)
+        self.stats.fragments_received += 1
+
+        if len(buffer.fragments) != buffer.total:
+            self.last_outcome = "FRAG_PARTIAL"
+            return None
+
+        payload = b"".join(buffer.fragments[i] for i in range(buffer.total))
+        del self._buffers[key]
+        if len(self._completed) >= MAX_REASSEMBLY_TOMBSTONES:
+            oldest_key = min(self._completed, key=self._completed.get)
+            del self._completed[oldest_key]
+        self._completed[key] = now + self._ttl_ns
+        self.stats.messages_reassembled += 1
+        self.last_outcome = "FRAG_COMPLETE"
+        return ReassembledMessage(
+            msg_type=buffer.msg_type,
+            flags=Flag.RETRANSMIT if buffer.saw_retransmit else Flag.NONE,
+            worker_id=buffer.worker_id,
+            task_id=buffer.task_id,
+            attempt_num=buffer.attempt_num,
+            fence_token=buffer.fence_token,
+            payload=payload,
+            version=buffer.version,
+            magic=buffer.magic,
+        )
+
+    def sweep(self, now_ns: Optional[int] = None) -> int:
+        now = time.monotonic_ns() if now_ns is None else now_ns
+
+        expired_buffers = [
+            key
+            for key, buffer in self._buffers.items()
+            if now - buffer.created_ns >= self._ttl_ns
+        ]
+        for key in expired_buffers:
+            del self._buffers[key]
+
+        expired_completions = [
+            key for key, expiry in self._completed.items() if now >= expiry
+        ]
+        for key in expired_completions:
+            del self._completed[key]
+
+        self.stats.reassembly_timeouts += len(expired_buffers)
+        return len(expired_buffers)
 
 
 def execute_task_computation(task_id: int, dispatch: TaskDispatchPayload) -> TaskResultPayload:
