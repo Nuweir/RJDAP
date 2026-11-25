@@ -29,7 +29,13 @@ from .protocol import (
     TaskResultPayload,
     WorkerJoinPayload,
     execute_task_computation,
+    fragment_payload,
 )
+
+
+# ==============================================================================
+# Worker State and Client
+# ==============================================================================
 
 
 @dataclass
@@ -54,6 +60,8 @@ class WorkerNodeClient:
         bind_port: int = 0,
         retransmit_ms: int = 100,
         heartbeat_ms: int = 500,
+        max_retransmissions: int = 8,
+        max_retransmit_ms: int = 1000,
         log_path: Optional[Path] = None,
         summary_path: Optional[Path] = None,
     ) -> None:
@@ -63,6 +71,8 @@ class WorkerNodeClient:
         self.worker_id = worker_id
         self.server_addr = (server_host, server_port)
         self.retransmit_sec = retransmit_ms / 1000.0
+        self.max_retransmissions = max(0, max_retransmissions)
+        self.max_retransmit_sec = max(self.retransmit_sec, max_retransmit_ms / 1000.0)
         self.heartbeat_sec = heartbeat_ms / 1000.0
         self.summary_path = summary_path
 
@@ -82,31 +92,33 @@ class WorkerNodeClient:
         self.registered: bool = False
         self.should_stop: bool = False
         self.last_join_sent: float = 0.0
+        self.join_retries: int = 0
         self.last_heartbeat_sent: float = 0.0
 
-        # Retained computed results keyed by task_id so retransmitted dispatches
-        # or lost ACK_RESULT packets do not trigger redundant physical re-execution.
         self.completed_cache: dict[int, TaskResultPayload] = {}
         self.unacked_results: dict[int, PendingResultEntry] = {}
+        self.result_blob: bytes = b""
 
         self.tasks_executed: int = 0
         self.acks_received: int = 0
         self.result_retransmissions: int = 0
+        self.abandoned_results: int = 0
         self.malformed_packets_dropped: int = 0
         self.compute_time_ns_total: int = 0
 
-        # Socket-level resilience counters (P2-03). Incremented when sendto/recvfrom
-        # raise OSError; the worker keeps running and retries naturally.
         self.socket_errors_handled: int = 0
         self.socket_send_errors: int = 0
         self.socket_recv_errors: int = 0
         self.last_socket_error: Optional[str] = None
 
-        # Active-session timing boundaries (high-resolution perf_counter_ns)
         self.started_at_ns: Optional[int] = None
         self.first_task_ns: Optional[int] = None
         self.last_active_ns: Optional[int] = None
         self.shutdown_ns: Optional[int] = None
+
+    # ==========================================================================
+    # Socket Resilience and Transport
+    # ==========================================================================
 
     @staticmethod
     def _describe_socket_error(exc: OSError) -> str:
@@ -174,7 +186,8 @@ class WorkerNodeClient:
             payload=join_payload.pack(),
         )
         self.last_join_sent = time.monotonic()
-        self._send_packet(pkt, note="WORKER_JOIN_SYN")
+        if self._send_packet(pkt, note="WORKER_JOIN_SYN") and is_retry:
+            self.join_retries += 1
 
     def send_heartbeat(self) -> None:
         now_ms = int(time.monotonic() * 1000) & 0xFFFFFFFF
@@ -190,6 +203,10 @@ class WorkerNodeClient:
         )
         self.last_heartbeat_sent = time.monotonic()
         self._send_packet(pkt, note="WORKER_HEARTBEAT")
+
+    # ==========================================================================
+    # Datagram Ingress and Reassembly
+    # ==========================================================================
 
     def handle_datagram(self, raw: bytes, addr: tuple[str, int]) -> None:
         try:
@@ -265,10 +282,13 @@ class WorkerNodeClient:
 
         if message.msg_type == MessageType.WORKER_JOIN and (message.flags & Flag.ACK):
             self.registered = True
+            self.join_retries = 0
             self.last_heartbeat_sent = time.monotonic()
         elif message.msg_type == MessageType.HEARTBEAT:
             if message.flags & Flag.SHUTDOWN:
-                self.shutdown_ns = time.perf_counter_ns()
+                if self.shutdown_ns is None:
+                    self.shutdown_ns = time.perf_counter_ns()
+                self.unacked_results.clear()
                 self.should_stop = True
         elif message.msg_type == MessageType.TASK_DISPATCH:
             self._handle_task_dispatch(message)
@@ -276,6 +296,39 @@ class WorkerNodeClient:
             self._handle_ack_result(message)
         else:
             self.malformed_packets_dropped += 1
+
+    # ==========================================================================
+    # Task Execution and ACK Handling
+    # ==========================================================================
+
+    def _send_result_packets(
+        self,
+        *,
+        task_id: int,
+        attempt_num: int,
+        fence_token: int,
+        payload_bytes: bytes,
+        flags: Flag,
+        note: str,
+    ) -> bool:
+        packets = fragment_payload(
+            msg_type=MessageType.TASK_RESULT,
+            payload=payload_bytes,
+            flags=flags,
+            worker_id=self.worker_id,
+            task_id=task_id,
+            attempt_num=attempt_num,
+            fence_token=fence_token,
+            stats=self.fragment_stats,
+        )
+        all_sent = True
+        for pkt in packets:
+            if self._send_packet(pkt, note=note):
+                if pkt.flags & Flag.FRAG_MORE:
+                    self.fragment_stats.fragments_sent += 1
+            else:
+                all_sent = False
+        return all_sent
 
     def _handle_task_dispatch(self, message: MessageView) -> None:
         try:
@@ -288,6 +341,7 @@ class WorkerNodeClient:
             return
 
         self.registered = True
+        self.join_retries = 0
         dispatch_rx_ns = time.perf_counter_ns()
         if self.first_task_ns is None:
             self.first_task_ns = dispatch_rx_ns
@@ -314,16 +368,14 @@ class WorkerNodeClient:
             last_sent_at=now,
         )
 
-        res_pkt = RJDAPPacket(
-            msg_type=MessageType.TASK_RESULT,
-            flags=res_flags,
-            worker_id=self.worker_id,
+        if self._send_result_packets(
             task_id=task_id,
             attempt_num=message.attempt_num,
             fence_token=message.fence_token,
-            payload=result_payload.pack(),
-        )
-        if self._send_packet(res_pkt, note="TASK_RESULT_SUBMIT"):
+            payload_bytes=result_payload.pack() + self.result_blob,
+            flags=res_flags,
+            note="TASK_RESULT_SUBMIT",
+        ):
             self.last_active_ns = time.perf_counter_ns()
 
     def _handle_ack_result(self, message: MessageView) -> None:
@@ -334,31 +386,51 @@ class WorkerNodeClient:
             return
 
         self.acks_received += 1
-        self.unacked_results.pop(message.task_id, None)
+        entry = self.unacked_results.get(message.task_id)
+        if entry is not None:
+            if message.flags & Flag.STALE_FENCE:
+                if entry.attempt_num <= message.attempt_num and entry.fence_token <= message.fence_token:
+                    self.unacked_results.pop(message.task_id, None)
+            else:
+                self.unacked_results.pop(message.task_id, None)
         self.last_active_ns = time.perf_counter_ns()
+
+    # ==========================================================================
+    # Backoff Timers and Event Loop
+    # ==========================================================================
 
     def _check_timers(self) -> None:
         self.fragment_reassembler.sweep()
         now = time.monotonic()
         if not self.registered:
-            if (now - self.last_join_sent) >= self.retransmit_sec:
+            join_backoff = min(
+                self.max_retransmit_sec,
+                self.retransmit_sec * (2 ** min(self.join_retries, 4)),
+            )
+            if (now - self.last_join_sent) >= join_backoff:
                 self.send_worker_join(is_retry=True)
             return
 
         for task_id, entry in list(self.unacked_results.items()):
-            if (now - entry.last_sent_at) >= self.retransmit_sec:
+            backoff = min(
+                self.max_retransmit_sec,
+                self.retransmit_sec * (2 ** min(entry.retransmissions, 6)),
+            )
+            if (now - entry.last_sent_at) >= backoff:
+                if entry.retransmissions >= self.max_retransmissions:
+                    del self.unacked_results[task_id]
+                    self.abandoned_results += 1
+                    continue
                 entry.last_sent_at = now
                 next_retx = entry.retransmissions + 1
-                pkt = RJDAPPacket(
-                    msg_type=MessageType.TASK_RESULT,
-                    flags=Flag.RETRANSMIT,
-                    worker_id=self.worker_id,
+                if self._send_result_packets(
                     task_id=entry.task_id,
                     attempt_num=entry.attempt_num,
                     fence_token=entry.fence_token,
-                    payload=entry.result.pack(),
-                )
-                if self._send_packet(pkt, note=f"TASK_RESULT_RETX_{next_retx}"):
+                    payload_bytes=entry.result.pack() + self.result_blob,
+                    flags=Flag.RETRANSMIT,
+                    note=f"TASK_RESULT_RETX_{next_retx}",
+                ):
                     entry.retransmissions = next_retx
                     self.result_retransmissions += 1
 
@@ -374,8 +446,6 @@ class WorkerNodeClient:
         )
         compute_ms = self.compute_time_ns_total / 1_000_000.0
 
-        # Active-session window runs from first TASK_DISPATCH reception until SHUTDOWN
-        # (falling back to last task/ACK activity if shutdown was not received).
         if self.first_task_ns is not None:
             session_end_ns = self.shutdown_ns or self.last_active_ns or now_ns
             active_session_ns = max(0, session_end_ns - self.first_task_ns)
@@ -391,6 +461,7 @@ class WorkerNodeClient:
             "tasks_executed": self.tasks_executed,
             "acks_received": self.acks_received,
             "result_retransmissions": self.result_retransmissions,
+            "abandoned_results": self.abandoned_results,
             "malformed_packets_dropped": self.malformed_packets_dropped,
             "compute_time_ms": round(compute_ms, 3),
             "active_session_ms": round(active_session_ms, 3),
@@ -419,7 +490,6 @@ class WorkerNodeClient:
                     recv_error_streak += 1
                     self._note_socket_error("recv", exc)
                     if recv_error_streak > 3:
-                        # Avoid a tight spin if recvfrom keeps failing instantly.
                         time.sleep(min(0.05, 0.005 * recv_error_streak))
                 else:
                     recv_error_streak = 0
@@ -441,6 +511,11 @@ class WorkerNodeClient:
             pass
 
 
+# ==============================================================================
+# CLI Entrypoint
+# ==============================================================================
+
+
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="RJDAP-LF v1 UDP Worker Client")
     parser.add_argument("--worker-id", type=int, required=True, help="Unique 16-bit Worker ID")
@@ -451,6 +526,18 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         type=int,
         default=100,
         help="Result retransmission timeout in ms (default: 100)",
+    )
+    parser.add_argument(
+        "--max-retransmissions",
+        type=int,
+        default=8,
+        help="Maximum retransmissions per unacknowledged task result (default: 8)",
+    )
+    parser.add_argument(
+        "--max-retransmit-ms",
+        type=int,
+        default=1000,
+        help="Maximum backoff interval for retransmissions in ms (default: 1000)",
     )
     parser.add_argument(
         "--heartbeat-ms",
@@ -488,6 +575,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         server_port=args.server_port,
         retransmit_ms=args.retransmit_ms,
         heartbeat_ms=args.heartbeat_ms,
+        max_retransmissions=args.max_retransmissions,
+        max_retransmit_ms=args.max_retransmit_ms,
         log_path=log_path,
         summary_path=args.summary_file,
     )

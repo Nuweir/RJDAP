@@ -12,30 +12,23 @@ from enum import IntEnum, IntFlag
 from pathlib import Path
 from typing import BinaryIO, Optional, TextIO
 
-PROTOCOL_MAGIC: int = 0x524A  # ASCII "RJ"
+# ==============================================================================
+# Wire Constants and Enums
+# ==============================================================================
+
+PROTOCOL_MAGIC: int = 0x524A
 PROTOCOL_VERSION: int = 1
 
-# Network byte order (big-endian):
-#   H : Magic (16 bits, offset 0)
-#   B : Version [bits 7..4] | MsgType [bits 3..0] (8 bits, offset 2)
-#   B : Flags (8 bits, offset 3)
-#   H : Worker_ID (16 bits, offset 4)
-#   I : Task_ID (32 bits, offset 6)
-#   B : Attempt_Num (8 bits, offset 10)
-#   B : Fence_Token (8 bits, offset 11)
-#   H : Payload_Length (16 bits, offset 12)
-#   I : Payload_Checksum (32 bits, offset 14)
-#   H : Reserved (16 bits, offset 18)
 HEADER_FORMAT: str = "!HBBHIBBHIH"
-HEADER_SIZE: int = struct.calcsize(HEADER_FORMAT)  # 20 bytes
+HEADER_SIZE: int = struct.calcsize(HEADER_FORMAT)
 MAX_PAYLOAD_SIZE: int = 512
-MAX_DATAGRAM_SIZE: int = HEADER_SIZE + MAX_PAYLOAD_SIZE  # 532 bytes
+MAX_DATAGRAM_SIZE: int = HEADER_SIZE + MAX_PAYLOAD_SIZE
 
 FRAG_SUBHEADER_FORMAT: str = "!HH"
-FRAG_SUBHEADER_SIZE: int = struct.calcsize(FRAG_SUBHEADER_FORMAT)  # 4 bytes
-FRAGMENT_DATA_SIZE: int = MAX_PAYLOAD_SIZE - FRAG_SUBHEADER_SIZE  # 508 bytes
+FRAG_SUBHEADER_SIZE: int = struct.calcsize(FRAG_SUBHEADER_FORMAT)
+FRAGMENT_DATA_SIZE: int = MAX_PAYLOAD_SIZE - FRAG_SUBHEADER_SIZE
 MAX_FRAGMENT_COUNT: int = 64
-MAX_FRAGMENTED_PAYLOAD_SIZE: int = FRAGMENT_DATA_SIZE * MAX_FRAGMENT_COUNT  # 32512 bytes
+MAX_FRAGMENTED_PAYLOAD_SIZE: int = FRAGMENT_DATA_SIZE * MAX_FRAGMENT_COUNT
 MAX_REASSEMBLY_BUFFERS: int = 16
 MAX_REASSEMBLY_TOMBSTONES: int = 16
 FRAG_BUFFER_TTL_SEC: float = 0.2
@@ -63,6 +56,11 @@ class Flag(IntFlag):
     FRAG_MORE = 0x20
     SHUTDOWN = 0x40
     ERR = 0x80
+
+
+# ==============================================================================
+# Packet Framing and CRC-32
+# ==============================================================================
 
 
 def compute_crc32(data: bytes) -> int:
@@ -213,6 +211,11 @@ class RJDAPPacket:
         )
 
 
+# ==============================================================================
+# Fragmentation Codec
+# ==============================================================================
+
+
 @dataclass
 class FragmentStats:
     fragments_sent: int = 0
@@ -318,6 +321,11 @@ def fragment_payload(
     if stats is not None:
         stats.messages_fragmented += 1
     return packets
+
+
+# ==============================================================================
+# Payload Codecs
+# ==============================================================================
 
 
 @dataclass(frozen=True)
@@ -449,6 +457,12 @@ class TaskResultPayload:
             compute_time_us=elapsed_us,
         )
 
+    @classmethod
+    def unpack_prefix(cls, data: bytes) -> tuple["TaskResultPayload", bytes]:
+        if len(data) < cls.SIZE:
+            raise ProtocolError(f"TASK_RESULT payload must be at least {cls.SIZE} bytes, got {len(data)}")
+        return cls.unpack(data[:cls.SIZE]), data[cls.SIZE:]
+
 
 @dataclass(frozen=True)
 class AckResultPayload:
@@ -477,6 +491,11 @@ class AckResultPayload:
         return cls(status_code=status, committed_worker_id=worker_id, reserved=res)
 
 
+# ==============================================================================
+# Fragment Reassembly
+# ==============================================================================
+
+
 @dataclass
 class _FragmentBuffer:
     total: int
@@ -502,7 +521,6 @@ class FragmentReassembler:
         self._completed: dict[tuple[MessageType, int, int, int, int], int] = {}
         self._ttl_ns = int(ttl_sec * 1_000_000_000)
         self.stats = stats if stats is not None else FragmentStats()
-        # Outcome of the most recent add(): FRAG_PARTIAL / FRAG_DUP / FRAG_TOMBSTONED / FRAG_COMPLETE.
         self.last_outcome: str = ""
 
     def add(
@@ -623,6 +641,11 @@ class FragmentReassembler:
 
         self.stats.reassembly_timeouts += len(expired_buffers)
         return len(expired_buffers)
+
+
+# ==============================================================================
+# Task Computation and Packet Logger
+# ==============================================================================
 
 
 def execute_task_computation(task_id: int, dispatch: TaskDispatchPayload) -> TaskResultPayload:

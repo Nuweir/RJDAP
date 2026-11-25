@@ -266,7 +266,7 @@ class TestMetricsAndCSVExporters(unittest.TestCase):
                 task2.attempt_num = 2
                 task2.fence_token = 2
                 time.sleep(0.01)
-                task2.dispatched_at = time.monotonic()
+                task2.dispatched_at = time.perf_counter()
 
                 res2 = execute_task_computation(2, task2.dispatch_payload)
                 hub.handle_datagram(

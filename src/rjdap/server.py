@@ -19,20 +19,29 @@ from .metrics import (
     summarize_latencies,
 )
 from .protocol import (
+    FRAG_BUFFER_TTL_SEC,
     MAX_DATAGRAM_SIZE,
     AckResultPayload,
     Flag,
+    FragmentReassembler,
     FragmentStats,
     HeartbeatPayload,
     MessageType,
+    MessageView,
     PacketLogger,
     ProtocolError,
     RJDAPPacket,
+    ReassembledMessage,
     TaskDispatchPayload,
     TaskResultPayload,
     WorkerJoinPayload,
     fragment_payload,
 )
+
+
+# ==============================================================================
+# Server State Models
+# ==============================================================================
 
 
 class TaskState(str, Enum):
@@ -52,6 +61,7 @@ class TaskRecord:
     dispatched_at: float = 0.0
     first_dispatched_at: Optional[float] = None
     dispatch_blob: bytes = b""
+    last_timed_out_worker: Optional[int] = None
 
 
 @dataclass
@@ -76,6 +86,13 @@ class WorkerSession:
     last_seen: float
     active_task_id: Optional[int] = None
     completed_count: int = 0
+    consecutive_timeouts: int = 0
+    last_dispatched_at: float = 0.0
+
+
+# ==============================================================================
+# Command Hub Server
+# ==============================================================================
 
 
 class CommandHubServer:
@@ -96,6 +113,10 @@ class CommandHubServer:
         tasks_csv_path: Optional[Path] = None,
         run_id: str = "",
         scenario: str = "baseline",
+        max_worker_timeouts: int = 3,
+        worker_timeout_ms: Optional[int] = None,
+        shutdown_linger_ms: int = 150,
+        dispatch_blob_bytes: int = 0,
     ) -> None:
         self.host = host
         self.port = port
@@ -103,6 +124,14 @@ class CommandHubServer:
         self.min_workers = min_workers
         self.timeout_ms = timeout_ms
         self.timeout_sec = timeout_ms / 1000.0
+        self.max_timeout_sec = max(self.timeout_sec * 10.0, 2.0)
+        self.max_worker_timeouts = max(1, max_worker_timeouts)
+        effective_worker_timeout_ms = (
+            worker_timeout_ms if worker_timeout_ms is not None else max(1500, timeout_ms * 3)
+        )
+        self.worker_timeout_sec = effective_worker_timeout_ms / 1000.0
+        self.shutdown_linger_sec = max(0.0, shutdown_linger_ms / 1000.0)
+        self.dispatch_blob_bytes = max(0, dispatch_blob_bytes)
         self.range_size = range_size
         self.seed = seed
         self.summary_path = summary_path
@@ -119,16 +148,27 @@ class CommandHubServer:
         self.logger = PacketLogger(role="SERVER", log_path=log_path)
 
         self.fragment_stats = FragmentStats()
+        self.fragment_reassembler = FragmentReassembler(
+            ttl_sec=FRAG_BUFFER_TTL_SEC,
+            stats=self.fragment_stats,
+        )
 
         self.workers: dict[int, WorkerSession] = {}
         self.tasks: dict[int, TaskRecord] = {}
         self.pending_queue: deque[int] = deque()
         self.committed_ledger: dict[int, CommittedEntry] = {}
 
+        self.srtt_sec: Optional[float] = None
+        self.rttvar_sec: float = 0.0
+        self._uncommitted_timeout_rounds: int = 0
+
         self.reassigned_task_count: int = 0
         self.duplicate_results_dropped: int = 0
         self.stale_results_fenced: int = 0
         self.malformed_packets_dropped: int = 0
+        self.socket_errors_handled: int = 0
+        self.socket_send_errors: int = 0
+        self.socket_recv_errors: int = 0
         self.packets_tx: int = 0
         self.packets_rx: int = 0
         self.bytes_tx: int = 0
@@ -139,6 +179,11 @@ class CommandHubServer:
         self._initialize_task_queue()
 
     def _initialize_task_queue(self) -> None:
+        blob = (
+            bytes((i % 251) for i in range(self.dispatch_blob_bytes))
+            if self.dispatch_blob_bytes > 0
+            else b""
+        )
         for task_id in range(1, self.total_tasks + 1):
             start = (task_id - 1) * self.range_size
             end = start + self.range_size
@@ -149,12 +194,69 @@ class CommandHubServer:
                 target_prefix=target_prefix,
                 seed=self.seed,
             )
-            self.tasks[task_id] = TaskRecord(task_id=task_id, dispatch_payload=payload)
+            self.tasks[task_id] = TaskRecord(
+                task_id=task_id,
+                dispatch_payload=payload,
+                dispatch_blob=blob,
+            )
             self.pending_queue.append(task_id)
+
+    # ==========================================================================
+    # Adaptive RTO and Worker Liveness
+    # ==========================================================================
+
+    @staticmethod
+    def _describe_socket_error(exc: OSError) -> str:
+        winerror = getattr(exc, "winerror", None)
+        errno_val = getattr(exc, "errno", None)
+        name = type(exc).__name__
+        if winerror is not None:
+            return f"{name}_{winerror}"
+        if errno_val is not None:
+            return f"{name}_{errno_val}"
+        return name
+
+    def _current_timeout_sec(self) -> float:
+        if self.srtt_sec is None:
+            backoff = self.timeout_sec * (2 ** min(self._uncommitted_timeout_rounds, 3))
+            return min(self.max_timeout_sec, backoff)
+        rto = self.srtt_sec + 4.0 * max(self.rttvar_sec, 0.001)
+        return min(self.max_timeout_sec, max(self.timeout_sec, rto))
+
+    def _update_rtt(self, sample_sec: float) -> None:
+        sample = max(0.0, sample_sec)
+        if self.srtt_sec is None:
+            self.srtt_sec = sample
+            self.rttvar_sec = sample / 2.0
+        else:
+            self.rttvar_sec = 0.75 * self.rttvar_sec + 0.25 * abs(self.srtt_sec - sample)
+            self.srtt_sec = 0.875 * self.srtt_sec + 0.125 * sample
+
+    def _is_worker_dead(self, session: WorkerSession, now: float) -> bool:
+        return (
+            session.consecutive_timeouts >= self.max_worker_timeouts
+            or (now - session.last_seen) >= self.worker_timeout_sec
+        )
 
     def _send_packet(self, packet: RJDAPPacket, dst: tuple[str, int], note: str = "") -> bool:
         raw = packet.to_bytes()
-        self.sock.sendto(raw, dst)
+        try:
+            self.sock.sendto(raw, dst)
+        except OSError as exc:
+            self.socket_errors_handled += 1
+            self.socket_send_errors += 1
+            desc = self._describe_socket_error(exc)
+            err_note = f"{note}_SEND_ERROR_{desc}" if note else f"SEND_ERROR_{desc}"
+            self.logger.log_packet(
+                direction="TX",
+                src=self.bound_address,
+                dst=dst,
+                packet=packet,
+                raw_len=len(raw),
+                status="SEND_ERROR",
+                note=err_note,
+            )
+            return False
         self.packets_tx += 1
         self.bytes_tx += len(raw)
         self.logger.log_packet(
@@ -167,6 +269,22 @@ class CommandHubServer:
             note=note,
         )
         return True
+
+    def _send_shutdown_to(self, worker_id: int, dst: tuple[str, int]) -> None:
+        pkt = RJDAPPacket(
+            msg_type=MessageType.HEARTBEAT,
+            flags=Flag.SHUTDOWN,
+            worker_id=worker_id,
+            task_id=0,
+            attempt_num=0,
+            fence_token=0,
+            payload=HeartbeatPayload(timestamp_ms=0, active_task_id=0, load_pct=0).pack(),
+        )
+        self._send_packet(pkt, dst, note="SERVER_SHUTDOWN")
+
+    # ==========================================================================
+    # Datagram Ingress and Reassembly
+    # ==========================================================================
 
     def handle_datagram(self, raw: bytes, addr: tuple[str, int]) -> None:
         self.packets_rx += 1
@@ -186,6 +304,36 @@ class CommandHubServer:
             )
             return
 
+        if packet.flags & Flag.FRAG_MORE:
+            try:
+                reassembled = self.fragment_reassembler.add(packet)
+            except ProtocolError as exc:
+                self.malformed_packets_dropped += 1
+                self.logger.log_packet(
+                    direction="RX",
+                    src=addr,
+                    dst=self.bound_address,
+                    packet=packet,
+                    raw_len=len(raw),
+                    status="DROP_MALFORMED",
+                    note=str(exc),
+                )
+                return
+            if reassembled is None:
+                self.logger.log_packet(
+                    direction="RX",
+                    src=addr,
+                    dst=self.bound_address,
+                    packet=packet,
+                    raw_len=len(raw),
+                    status="VALID",
+                    note=self.fragment_reassembler.last_outcome,
+                )
+                return
+            message: MessageView = reassembled
+        else:
+            message = MessageView.from_packet(packet)
+
         self.logger.log_packet(
             direction="RX",
             src=addr,
@@ -193,14 +341,19 @@ class CommandHubServer:
             packet=packet,
             raw_len=len(raw),
             status="VALID",
+            note=(
+                self.fragment_reassembler.last_outcome
+                if isinstance(message, ReassembledMessage)
+                else ""
+            ),
         )
 
-        if packet.msg_type == MessageType.WORKER_JOIN:
-            self._handle_worker_join(packet, addr)
-        elif packet.msg_type == MessageType.HEARTBEAT:
-            self._handle_heartbeat(packet, addr)
-        elif packet.msg_type == MessageType.TASK_RESULT:
-            self._handle_task_result(packet, addr)
+        if message.msg_type == MessageType.WORKER_JOIN:
+            self._handle_worker_join(message, addr)
+        elif message.msg_type == MessageType.HEARTBEAT:
+            self._handle_heartbeat(message, addr)
+        elif message.msg_type == MessageType.TASK_RESULT:
+            self._handle_task_result(message, addr)
         else:
             self.malformed_packets_dropped += 1
             self.logger.log_packet(
@@ -210,10 +363,14 @@ class CommandHubServer:
                 packet=packet,
                 raw_len=len(raw),
                 status="UNEXPECTED_TYPE",
-                note=f"Server does not accept {packet.msg_type.name}",
+                note=f"Server does not accept {message.msg_type.name}",
             )
 
-    def _handle_worker_join(self, packet: RJDAPPacket, addr: tuple[str, int]) -> None:
+    # ==========================================================================
+    # Registration and Heartbeats
+    # ==========================================================================
+
+    def _handle_worker_join(self, packet: MessageView, addr: tuple[str, int]) -> None:
         if packet.worker_id == 0:
             self.malformed_packets_dropped += 1
             return
@@ -223,7 +380,7 @@ class CommandHubServer:
             self.malformed_packets_dropped += 1
             return
 
-        now = time.monotonic()
+        now = time.perf_counter()
         session = self.workers.get(packet.worker_id)
         if session is None:
             session = WorkerSession(
@@ -238,6 +395,7 @@ class CommandHubServer:
         else:
             session.address = addr
             session.last_seen = now
+            session.consecutive_timeouts = 0
 
         ack_pkt = RJDAPPacket(
             msg_type=MessageType.WORKER_JOIN,
@@ -249,9 +407,12 @@ class CommandHubServer:
             payload=join_info.pack(),
         )
         self._send_packet(ack_pkt, addr, note="JOIN_ACK")
+        if len(self.committed_ledger) >= self.total_tasks:
+            self._send_shutdown_to(packet.worker_id, addr)
+            return
         self._schedule_available_tasks()
 
-    def _handle_heartbeat(self, packet: RJDAPPacket, addr: tuple[str, int]) -> None:
+    def _handle_heartbeat(self, packet: MessageView, addr: tuple[str, int]) -> None:
         session = self.workers.get(packet.worker_id)
         if session is None:
             return
@@ -262,7 +423,13 @@ class CommandHubServer:
             return
 
         session.address = addr
-        session.last_seen = time.monotonic()
+        session.last_seen = time.perf_counter()
+        session.consecutive_timeouts = 0
+
+        if len(self.committed_ledger) >= self.total_tasks:
+            self._send_shutdown_to(packet.worker_id, addr)
+            return
+
         ack_hb = RJDAPPacket(
             msg_type=MessageType.HEARTBEAT,
             flags=Flag.ACK,
@@ -275,17 +442,26 @@ class CommandHubServer:
         self._send_packet(ack_hb, addr, note="HEARTBEAT_ACK")
         self._schedule_available_tasks()
 
-    def _handle_task_result(self, packet: RJDAPPacket, addr: tuple[str, int]) -> None:
+    # ==========================================================================
+    # IRCL Commit and Lease Fencing
+    # ==========================================================================
+
+    def _handle_task_result(self, packet: MessageView, addr: tuple[str, int]) -> None:
         session = self.workers.get(packet.worker_id)
         if session is None:
             self.malformed_packets_dropped += 1
             return
 
+        now = time.perf_counter()
         session.address = addr
-        session.last_seen = time.monotonic()
+        session.last_seen = now
+        session.consecutive_timeouts = 0
 
         try:
-            result_data = TaskResultPayload.unpack(packet.payload)
+            if isinstance(packet, ReassembledMessage):
+                result_data, _blob = TaskResultPayload.unpack_prefix(packet.payload)
+            else:
+                result_data = TaskResultPayload.unpack(packet.payload)
         except ProtocolError:
             self.malformed_packets_dropped += 1
             return
@@ -295,12 +471,11 @@ class CommandHubServer:
             self.malformed_packets_dropped += 1
             return
 
-        # Case 1: Task is already in the Idempotent Result Commit Ledger (IRCL)
         if task.task_id in self.committed_ledger:
             committed = self.committed_ledger[task.task_id]
             self.duplicate_results_dropped += 1
             ack_payload = AckResultPayload(
-                status_code=1,  # 1 = Duplicate suppressed, already committed
+                status_code=1,
                 committed_worker_id=committed.worker_id,
             )
             ack_pkt = RJDAPPacket(
@@ -313,13 +488,14 @@ class CommandHubServer:
                 payload=ack_payload.pack(),
             )
             self._send_packet(ack_pkt, addr, note="DUPLICATE_SUPPRESSED_REACK")
+            if len(self.committed_ledger) >= self.total_tasks:
+                self._send_shutdown_to(packet.worker_id, addr)
             return
 
-        # Case 2: Task is not yet committed, verify Lease-Fenced token
         if task.state != TaskState.IN_FLIGHT or packet.fence_token != task.fence_token:
             self.stale_results_fenced += 1
             ack_payload = AckResultPayload(
-                status_code=2,  # 2 = Stale fence token rejected
+                status_code=2,
                 committed_worker_id=task.assigned_worker or 0,
             )
             ack_pkt = RJDAPPacket(
@@ -334,9 +510,12 @@ class CommandHubServer:
             self._send_packet(ack_pkt, addr, note="STALE_FENCE_REJECTED")
             return
 
-        # Case 3: Valid current-lease result -> commit to IRCL
-        now = time.monotonic()
         task.state = TaskState.COMMITTED
+        task.last_timed_out_worker = None
+        self._uncommitted_timeout_rounds = 0
+        if task.attempt_num == 1 or self.srtt_sec is None:
+            self._update_rtt(now - task.dispatched_at)
+
         first_disp = task.first_dispatched_at if task.first_dispatched_at is not None else task.dispatched_at
         self.committed_ledger[task.task_id] = CommittedEntry(
             task_id=task.task_id,
@@ -354,7 +533,7 @@ class CommandHubServer:
         session.completed_count += 1
 
         ack_payload = AckResultPayload(
-            status_code=0,  # 0 = Newly committed
+            status_code=0,
             committed_worker_id=packet.worker_id,
         )
         ack_pkt = RJDAPPacket(
@@ -373,29 +552,60 @@ class CommandHubServer:
 
         self._schedule_available_tasks()
 
+    # ==========================================================================
+    # Scheduler and Timeout Reassignment
+    # ==========================================================================
+
     def _schedule_available_tasks(self) -> None:
-        if len(self.workers) < self.min_workers:
+        if len(self.workers) < self.min_workers or not self.pending_queue:
             return
 
-        if self.dispatch_started_at is None and self.pending_queue:
-            self.dispatch_started_at = time.monotonic()
+        now = time.perf_counter()
+        if self.dispatch_started_at is None:
+            self.dispatch_started_at = now
 
-        for worker_id in sorted(self.workers.keys()):
+        alive_ids = {
+            wid for wid, s in self.workers.items() if not self._is_worker_dead(s, now)
+        }
+        idle_sessions = [s for s in self.workers.values() if s.active_task_id is None]
+        candidates = (
+            [s for s in idle_sessions if s.worker_id in alive_ids]
+            if alive_ids
+            else idle_sessions
+        )
+        candidates.sort(
+            key=lambda s: (s.consecutive_timeouts, s.last_dispatched_at, s.worker_id)
+        )
+
+        for session in candidates:
             if not self.pending_queue:
                 break
-            session = self.workers[worker_id]
-            if session.active_task_id is not None:
+
+            selected_task_id: Optional[int] = None
+            skipped: list[int] = []
+            while self.pending_queue:
+                candidate_tid = self.pending_queue.popleft()
+                candidate_task = self.tasks[candidate_tid]
+                if candidate_task.state == TaskState.COMMITTED:
+                    continue
+                other_alive = any(wid != session.worker_id for wid in alive_ids)
+                if candidate_task.last_timed_out_worker == session.worker_id and other_alive:
+                    skipped.append(candidate_tid)
+                    continue
+                selected_task_id = candidate_tid
+                break
+
+            for tid in reversed(skipped):
+                self.pending_queue.appendleft(tid)
+
+            if selected_task_id is None:
                 continue
 
-            task_id = self.pending_queue.popleft()
-            task = self.tasks[task_id]
-            if task.state == TaskState.COMMITTED:
-                continue
-
+            task = self.tasks[selected_task_id]
             if task.attempt_num >= 1:
                 self.reassigned_task_count += 1
 
-            now_disp = time.monotonic()
+            now_disp = time.perf_counter()
             task.attempt_num = min(255, task.attempt_num + 1)
             task.fence_token = min(255, task.fence_token + 1)
             task.state = TaskState.IN_FLIGHT
@@ -404,6 +614,7 @@ class CommandHubServer:
             if task.first_dispatched_at is None:
                 task.first_dispatched_at = now_disp
             session.active_task_id = task.task_id
+            session.last_dispatched_at = now_disp
 
             dispatch_bytes = task.dispatch_payload.pack() + task.dispatch_blob
             note = f"DISPATCH_ATTEMPT_{task.attempt_num}_FENCE_{task.fence_token}"
@@ -423,39 +634,41 @@ class CommandHubServer:
                         self.fragment_stats.fragments_sent += 1
 
     def _check_timeouts(self) -> None:
+        self.fragment_reassembler.sweep()
         if len(self.workers) < self.min_workers:
             return
-        now = time.monotonic()
+        now = time.perf_counter()
+        timeout_threshold = self._current_timeout_sec()
         timed_out_tasks: list[int] = []
         for task_id, task in self.tasks.items():
-            if task.state == TaskState.IN_FLIGHT and (now - task.dispatched_at) >= self.timeout_sec:
+            if task.state == TaskState.IN_FLIGHT and (now - task.dispatched_at) >= timeout_threshold:
                 timed_out_tasks.append(task_id)
 
         for task_id in timed_out_tasks:
             task = self.tasks[task_id]
             prev_worker_id = task.assigned_worker
+            task.last_timed_out_worker = prev_worker_id
             if prev_worker_id is not None and prev_worker_id in self.workers:
-                if self.workers[prev_worker_id].active_task_id == task_id:
-                    self.workers[prev_worker_id].active_task_id = None
+                prev_session = self.workers[prev_worker_id]
+                prev_session.consecutive_timeouts += 1
+                if prev_session.active_task_id == task_id:
+                    prev_session.active_task_id = None
             task.state = TaskState.QUEUED
             task.assigned_worker = None
             self.pending_queue.append(task_id)
 
         if timed_out_tasks:
+            if not self.committed_ledger:
+                self._uncommitted_timeout_rounds += 1
             self._schedule_available_tasks()
 
     def broadcast_shutdown(self) -> None:
         for worker_id, session in self.workers.items():
-            pkt = RJDAPPacket(
-                msg_type=MessageType.HEARTBEAT,
-                flags=Flag.SHUTDOWN,
-                worker_id=worker_id,
-                task_id=0,
-                attempt_num=0,
-                fence_token=0,
-                payload=HeartbeatPayload(timestamp_ms=0, active_task_id=0, load_pct=0).pack(),
-            )
-            self._send_packet(pkt, session.address, note="SERVER_SHUTDOWN")
+            self._send_shutdown_to(worker_id, session.address)
+
+    # ==========================================================================
+    # Metrics and Event Loop
+    # ==========================================================================
 
     def get_task_records(self) -> list[dict[str, Any]]:
         """Return per-task commit and latency records sorted by task_id."""
@@ -523,6 +736,7 @@ class CommandHubServer:
             "min_workers": self.min_workers,
             "registered_workers": len(self.workers),
             "timeout_ms": self.timeout_ms,
+            "current_rto_ms": round(self._current_timeout_sec() * 1000.0, 3),
             "range_size": self.range_size,
             "seed": self.seed,
             "total_completion_time_ms": total_time_ms,
@@ -531,6 +745,9 @@ class CommandHubServer:
             "duplicate_results_dropped": self.duplicate_results_dropped,
             "stale_results_fenced": self.stale_results_fenced,
             "malformed_packets_dropped": self.malformed_packets_dropped,
+            "socket_errors_handled": self.socket_errors_handled,
+            "socket_send_errors": self.socket_send_errors,
+            "socket_recv_errors": self.socket_recv_errors,
             **latency_stats,
             "packets_tx": self.packets_tx,
             "packets_rx": self.packets_rx,
@@ -541,20 +758,38 @@ class CommandHubServer:
         }
 
     def run_until_complete(self, max_runtime_sec: float = 30.0) -> dict[str, Any]:
-        start_wall = time.monotonic()
+        start_wall = time.perf_counter()
+        shutdown_started_at: Optional[float] = None
+        recv_error_streak = 0
         try:
-            while (time.monotonic() - start_wall) < max_runtime_sec:
+            while (time.perf_counter() - start_wall) < max_runtime_sec:
                 try:
                     raw, addr = self.sock.recvfrom(MAX_DATAGRAM_SIZE + 64)
-                    self.handle_datagram(raw, addr)
                 except socket.timeout:
-                    pass
+                    recv_error_streak = 0
+                except OSError:
+                    recv_error_streak += 1
+                    self.socket_errors_handled += 1
+                    self.socket_recv_errors += 1
+                    if recv_error_streak > 3:
+                        time.sleep(min(0.05, 0.005 * recv_error_streak))
+                else:
+                    recv_error_streak = 0
+                    self.handle_datagram(raw, addr)
 
-                self._check_timeouts()
-
-                if len(self.committed_ledger) >= self.total_tasks:
-                    self.broadcast_shutdown()
-                    break
+                if len(self.committed_ledger) < self.total_tasks:
+                    self._check_timeouts()
+                else:
+                    self.fragment_reassembler.sweep()
+                    now = time.perf_counter()
+                    if shutdown_started_at is None:
+                        shutdown_started_at = now
+                        self.broadcast_shutdown()
+                        if self.shutdown_linger_sec <= 0.0:
+                            break
+                    elif (now - shutdown_started_at) >= self.shutdown_linger_sec:
+                        self.broadcast_shutdown()
+                        break
         finally:
             summary = self.get_summary()
             if self.summary_path is not None:
@@ -587,6 +822,11 @@ class CommandHubServer:
             pass
 
 
+# ==============================================================================
+# CLI Entrypoint
+# ==============================================================================
+
+
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="RJDAP-LF v1 UDP Command Hub Server")
     parser.add_argument("--host", default="127.0.0.1", help="Bind IP address (default: 127.0.0.1)")
@@ -606,6 +846,18 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     )
     parser.add_argument("--range-size", type=int, default=64, help="Hashes per task (default: 64)")
     parser.add_argument("--seed", type=int, default=2026, help="Deterministic seed (default: 2026)")
+    parser.add_argument(
+        "--shutdown-linger-ms",
+        type=int,
+        default=150,
+        help="Post-completion drain window in ms to answer late retransmissions (default: 150)",
+    )
+    parser.add_argument(
+        "--dispatch-blob-bytes",
+        type=int,
+        default=0,
+        help="Optional extra bytes appended to TASK_DISPATCH payloads (default: 0)",
+    )
     parser.add_argument(
         "--max-runtime",
         type=float,
@@ -665,6 +917,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         tasks_csv_path=args.tasks_csv,
         run_id=args.run_id,
         scenario=args.scenario,
+        shutdown_linger_ms=args.shutdown_linger_ms,
+        dispatch_blob_bytes=args.dispatch_blob_bytes,
     )
     print(
         f"[SERVER] Listening on {server.bound_address[0]}:{server.bound_address[1]} "
