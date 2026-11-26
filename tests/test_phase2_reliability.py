@@ -9,6 +9,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from rjdap.protocol import (
+    MAX_ATTEMPT_NUM,
+    MAX_FENCE_TOKEN,
     AckResultPayload,
     Flag,
     HeartbeatPayload,
@@ -19,7 +21,7 @@ from rjdap.protocol import (
     execute_task_computation,
     fragment_payload,
 )
-from rjdap.server import CommandHubServer
+from rjdap.server import CommandHubServer, TaskState, WorkerState, parse_args
 from rjdap.worker import PendingResultEntry, WorkerNodeClient
 
 
@@ -288,6 +290,204 @@ class TestPhase2Reliability(unittest.TestCase):
         finally:
             hub.sock = real_sock
             hub.close()
+
+    # ==========================================================================
+    # Worker Liveness, Eviction, and 8-Bit Saturation Guard
+    # ==========================================================================
+
+    def test_worker_liveness_states_and_heartbeat_timeout_eviction(self) -> None:
+        hub = CommandHubServer(
+            host="127.0.0.1",
+            port=0,
+            total_tasks=4,
+            min_workers=2,
+            timeout_ms=500,
+            worker_dead_ms=150,
+            shutdown_linger_ms=0,
+        )
+        try:
+            addr1 = ("127.0.0.1", 54001)
+            addr2 = ("127.0.0.1", 54002)
+            hub.handle_datagram(self._join_pkt(1, addr1[1]), addr1)
+            hub.handle_datagram(self._join_pkt(2, addr2[1]), addr2)
+
+            self.assertEqual(hub.workers[1].state, WorkerState.ALIVE)
+            self.assertEqual(hub.workers[2].state, WorkerState.ALIVE)
+            evicted_tid = hub.workers[1].active_task_id
+            self.assertIsNotNone(evicted_tid)
+
+            now = time.perf_counter()
+            hub.workers[1].last_seen = now - 0.20
+            hub.workers[2].last_seen = now
+
+            w2_tid = hub.workers[2].active_task_id
+            self.assertIsNotNone(w2_tid)
+            w2_task = hub.tasks[w2_tid]
+            w2_res = execute_task_computation(w2_tid, w2_task.dispatch_payload)
+            hub.handle_datagram(
+                RJDAPPacket(
+                    msg_type=MessageType.TASK_RESULT,
+                    flags=Flag.NONE,
+                    worker_id=2,
+                    task_id=w2_tid,
+                    attempt_num=w2_task.attempt_num,
+                    fence_token=w2_task.fence_token,
+                    payload=w2_res.pack(),
+                ).to_bytes(),
+                addr2,
+            )
+
+            self.assertEqual(hub.workers[1].state, WorkerState.DEAD)
+            self.assertIsNone(hub.workers[1].active_task_id)
+            self.assertEqual(hub.dead_worker_evictions, 1)
+
+            summary = hub.get_summary()
+            self.assertEqual(summary["worker_dead_ms"], 150)
+            self.assertEqual(summary["alive_workers"], 1)
+            self.assertEqual(summary["dead_workers"], 1)
+            self.assertEqual(summary["per_worker_state"], {"1": "DEAD", "2": "ALIVE"})
+        finally:
+            hub.close()
+
+    def test_dead_workers_strictly_skipped_in_scheduling(self) -> None:
+        hub = CommandHubServer(
+            host="127.0.0.1",
+            port=0,
+            total_tasks=3,
+            min_workers=2,
+            timeout_ms=50,
+            worker_dead_ms=100,
+            shutdown_linger_ms=0,
+        )
+        real_sock = hub.sock
+        fake_sock = _ScriptedSocket()
+        hub.sock = fake_sock
+        try:
+            addr1 = ("127.0.0.1", 55001)
+            addr2 = ("127.0.0.1", 55002)
+            hub.handle_datagram(self._join_pkt(1, addr1[1]), addr1)
+            hub.handle_datagram(self._join_pkt(2, addr2[1]), addr2)
+
+            expired_at = time.perf_counter() + 0.25
+            fake_sock.sent.clear()
+            hub._check_timeouts(now=expired_at)
+
+            self.assertEqual(hub.workers[1].state, WorkerState.DEAD)
+            self.assertEqual(hub.workers[2].state, WorkerState.DEAD)
+            self.assertEqual(fake_sock.sent, [])
+            self.assertTrue(all(t.state == TaskState.QUEUED for t in hub.tasks.values()))
+
+            hb2 = RJDAPPacket(
+                msg_type=MessageType.HEARTBEAT,
+                flags=Flag.NONE,
+                worker_id=2,
+                task_id=0,
+                attempt_num=0,
+                fence_token=0,
+                payload=HeartbeatPayload(timestamp_ms=250).pack(),
+            )
+            hub.handle_datagram(hb2.to_bytes(), addr2)
+
+            self.assertEqual(hub.workers[1].state, WorkerState.DEAD)
+            self.assertEqual(hub.workers[2].state, WorkerState.ALIVE)
+            self.assertIsNone(hub.workers[1].active_task_id)
+            self.assertIsNotNone(hub.workers[2].active_task_id)
+            dispatched_targets = [
+                dst
+                for raw, dst in fake_sock.sent
+                if RJDAPPacket.from_bytes(raw).msg_type == MessageType.TASK_DISPATCH
+            ]
+            self.assertEqual(dispatched_targets, [addr2])
+
+            new_addr1 = ("127.0.0.1", 55101)
+            hub.handle_datagram(self._join_pkt(1, new_addr1[1]), new_addr1)
+            self.assertEqual(hub.workers[1].state, WorkerState.ALIVE)
+            self.assertEqual(hub.workers[1].address, new_addr1)
+            self.assertIsNotNone(hub.workers[1].active_task_id)
+        finally:
+            hub.sock = real_sock
+            hub.close()
+
+    def test_attempt_num_and_fence_token_255_saturation_guard(self) -> None:
+        hub = CommandHubServer(
+            host="127.0.0.1",
+            port=0,
+            total_tasks=1,
+            min_workers=2,
+            timeout_ms=10,
+            worker_dead_ms=60000,
+            shutdown_linger_ms=0,
+        )
+        real_sock = hub.sock
+        fake_sock = _ScriptedSocket()
+        hub.sock = fake_sock
+        try:
+            addr1 = ("127.0.0.1", 56001)
+            addr2 = ("127.0.0.1", 56002)
+            hub.handle_datagram(self._join_pkt(1, addr1[1]), addr1)
+            hub.handle_datagram(self._join_pkt(2, addr2[1]), addr2)
+
+            task = hub.tasks[1]
+            self.assertEqual(task.attempt_num, 1)
+            self.assertEqual(task.fence_token, 1)
+
+            sim_now = time.perf_counter()
+            for _ in range(260):
+                sim_now += 5.0
+                hub.workers[1].last_seen = sim_now
+                hub.workers[2].last_seen = sim_now
+                hub._check_timeouts(now=sim_now)
+
+            self.assertEqual(task.attempt_num, MAX_ATTEMPT_NUM)
+            self.assertEqual(task.fence_token, MAX_FENCE_TOKEN)
+            self.assertEqual(task.attempt_num, 255)
+            self.assertEqual(task.fence_token, 255)
+            self.assertEqual(hub.reassigned_task_count, 260)
+            self.assertEqual(hub.saturation_guard_hits, 6)
+
+            active_wid = task.assigned_worker
+            stale_wid = 2 if active_wid == 1 else 1
+            stale_addr = addr2 if stale_wid == 2 else addr1
+            active_addr = addr1 if active_wid == 1 else addr2
+
+            res = execute_task_computation(1, task.dispatch_payload)
+            stale_pkt = RJDAPPacket(
+                msg_type=MessageType.TASK_RESULT,
+                flags=Flag.RETRANSMIT,
+                worker_id=stale_wid,
+                task_id=1,
+                attempt_num=255,
+                fence_token=255,
+                payload=res.pack(),
+            )
+            hub.handle_datagram(stale_pkt.to_bytes(), stale_addr)
+            self.assertNotIn(1, hub.committed_ledger)
+            self.assertEqual(hub.stale_results_fenced, 1)
+
+            valid_pkt = RJDAPPacket(
+                msg_type=MessageType.TASK_RESULT,
+                flags=Flag.RETRANSMIT,
+                worker_id=active_wid,
+                task_id=1,
+                attempt_num=255,
+                fence_token=255,
+                payload=res.pack(),
+            )
+            hub.handle_datagram(valid_pkt.to_bytes(), active_addr)
+            self.assertIn(1, hub.committed_ledger)
+            self.assertEqual(hub.committed_ledger[1].attempt_num, 255)
+            self.assertEqual(hub.committed_ledger[1].fence_token, 255)
+        finally:
+            hub.sock = real_sock
+            hub.close()
+
+    def test_cli_worker_dead_ms_option(self) -> None:
+        default_args = parse_args([])
+        self.assertEqual(default_args.worker_dead_ms, 1500)
+
+        custom_args = parse_args(["--worker-dead-ms", "750", "--timeout-ms", "120"])
+        self.assertEqual(custom_args.worker_dead_ms, 750)
+        self.assertEqual(custom_args.timeout_ms, 120)
 
 
 if __name__ == "__main__":

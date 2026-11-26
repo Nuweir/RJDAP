@@ -12,7 +12,9 @@ from .metrics import (
 from .protocol import (
     HEADER_FORMAT,
     HEADER_SIZE,
+    MAX_ATTEMPT_NUM,
     MAX_DATAGRAM_SIZE,
+    MAX_FENCE_TOKEN,
     MAX_PAYLOAD_SIZE,
     PROTOCOL_MAGIC,
     PROTOCOL_VERSION,
@@ -29,11 +31,14 @@ from .protocol import (
     compute_crc32,
     execute_task_computation,
 )
+from .server import TaskState, WorkerState
 
 __all__ = [
     "HEADER_FORMAT",
     "HEADER_SIZE",
+    "MAX_ATTEMPT_NUM",
     "MAX_DATAGRAM_SIZE",
+    "MAX_FENCE_TOKEN",
     "MAX_PAYLOAD_SIZE",
     "PROTOCOL_MAGIC",
     "PROTOCOL_VERSION",
@@ -46,7 +51,9 @@ __all__ = [
     "RJDAPPacket",
     "TaskDispatchPayload",
     "TaskResultPayload",
+    "TaskState",
     "WorkerJoinPayload",
+    "WorkerState",
     "RUN_SUMMARY_COLUMNS",
     "TASK_DISTRIBUTION_COLUMNS",
     "build_run_summary_row",

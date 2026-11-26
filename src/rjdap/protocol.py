@@ -23,6 +23,8 @@ HEADER_FORMAT: str = "!HBBHIBBHIH"
 HEADER_SIZE: int = struct.calcsize(HEADER_FORMAT)
 MAX_PAYLOAD_SIZE: int = 512
 MAX_DATAGRAM_SIZE: int = HEADER_SIZE + MAX_PAYLOAD_SIZE
+MAX_ATTEMPT_NUM: int = 0xFF
+MAX_FENCE_TOKEN: int = 0xFF
 
 FRAG_SUBHEADER_FORMAT: str = "!HH"
 FRAG_SUBHEADER_SIZE: int = struct.calcsize(FRAG_SUBHEADER_FORMAT)
@@ -102,9 +104,9 @@ class RJDAPPacket:
             raise ProtocolError(f"Worker_ID out of 16-bit range: {self.worker_id}")
         if not (0 <= self.task_id <= 0xFFFFFFFF):
             raise ProtocolError(f"Task_ID out of 32-bit range: {self.task_id}")
-        if not (0 <= self.attempt_num <= 0xFF):
+        if not (0 <= self.attempt_num <= MAX_ATTEMPT_NUM):
             raise ProtocolError(f"Attempt_Num out of 8-bit range: {self.attempt_num}")
-        if not (0 <= self.fence_token <= 0xFF):
+        if not (0 <= self.fence_token <= MAX_FENCE_TOKEN):
             raise ProtocolError(f"Fence_Token out of 8-bit range: {self.fence_token}")
         if len(self.payload) > MAX_PAYLOAD_SIZE:
             raise ProtocolError(

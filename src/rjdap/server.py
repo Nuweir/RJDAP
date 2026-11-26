@@ -20,7 +20,9 @@ from .metrics import (
 )
 from .protocol import (
     FRAG_BUFFER_TTL_SEC,
+    MAX_ATTEMPT_NUM,
     MAX_DATAGRAM_SIZE,
+    MAX_FENCE_TOKEN,
     AckResultPayload,
     Flag,
     FragmentReassembler,
@@ -40,14 +42,21 @@ from .protocol import (
 
 
 # ==============================================================================
-# Server State Models
+# Server Constants and State Models
 # ==============================================================================
+
+DEFAULT_WORKER_DEAD_MS: int = 1500
 
 
 class TaskState(str, Enum):
     QUEUED = "QUEUED"
     IN_FLIGHT = "IN_FLIGHT"
     COMMITTED = "COMMITTED"
+
+
+class WorkerState(str, Enum):
+    ALIVE = "ALIVE"
+    DEAD = "DEAD"
 
 
 @dataclass
@@ -84,6 +93,7 @@ class WorkerSession:
     max_concurrency: int
     registered_at: float
     last_seen: float
+    state: WorkerState = WorkerState.ALIVE
     active_task_id: Optional[int] = None
     completed_count: int = 0
     consecutive_timeouts: int = 0
@@ -113,11 +123,19 @@ class CommandHubServer:
         tasks_csv_path: Optional[Path] = None,
         run_id: str = "",
         scenario: str = "baseline",
-        max_worker_timeouts: int = 3,
+        worker_dead_ms: Optional[int] = None,
         worker_timeout_ms: Optional[int] = None,
         shutdown_linger_ms: int = 150,
         dispatch_blob_bytes: int = 0,
     ) -> None:
+        resolved_dead_ms = (
+            worker_dead_ms
+            if worker_dead_ms is not None
+            else (worker_timeout_ms if worker_timeout_ms is not None else DEFAULT_WORKER_DEAD_MS)
+        )
+        if resolved_dead_ms <= 0:
+            raise ValueError("worker_dead_ms must be > 0")
+
         self.host = host
         self.port = port
         self.total_tasks = total_tasks
@@ -125,11 +143,9 @@ class CommandHubServer:
         self.timeout_ms = timeout_ms
         self.timeout_sec = timeout_ms / 1000.0
         self.max_timeout_sec = max(self.timeout_sec * 10.0, 2.0)
-        self.max_worker_timeouts = max(1, max_worker_timeouts)
-        effective_worker_timeout_ms = (
-            worker_timeout_ms if worker_timeout_ms is not None else max(1500, timeout_ms * 3)
-        )
-        self.worker_timeout_sec = effective_worker_timeout_ms / 1000.0
+        self.worker_dead_ms = resolved_dead_ms
+        self.worker_dead_sec = self.worker_dead_ms / 1000.0
+        self.worker_timeout_sec = self.worker_dead_sec
         self.shutdown_linger_sec = max(0.0, shutdown_linger_ms / 1000.0)
         self.dispatch_blob_bytes = max(0, dispatch_blob_bytes)
         self.range_size = range_size
@@ -166,6 +182,8 @@ class CommandHubServer:
         self.duplicate_results_dropped: int = 0
         self.stale_results_fenced: int = 0
         self.malformed_packets_dropped: int = 0
+        self.dead_worker_evictions: int = 0
+        self.saturation_guard_hits: int = 0
         self.socket_errors_handled: int = 0
         self.socket_send_errors: int = 0
         self.socket_recv_errors: int = 0
@@ -232,11 +250,44 @@ class CommandHubServer:
             self.rttvar_sec = 0.75 * self.rttvar_sec + 0.25 * abs(self.srtt_sec - sample)
             self.srtt_sec = 0.875 * self.srtt_sec + 0.125 * sample
 
-    def _is_worker_dead(self, session: WorkerSession, now: float) -> bool:
-        return (
-            session.consecutive_timeouts >= self.max_worker_timeouts
-            or (now - session.last_seen) >= self.worker_timeout_sec
-        )
+    def _is_worker_dead(self, session: WorkerSession, now: Optional[float] = None) -> bool:
+        if session.state == WorkerState.DEAD:
+            return True
+        check_now = time.perf_counter() if now is None else now
+        return (check_now - session.last_seen) >= self.worker_dead_sec
+
+    def _release_worker_task(self, session: WorkerSession, record_timeout: bool = True) -> bool:
+        active_tid = session.active_task_id
+        if active_tid is None:
+            return False
+        session.active_task_id = None
+        task = self.tasks.get(active_tid)
+        if task is None or task.state != TaskState.IN_FLIGHT or task.assigned_worker != session.worker_id:
+            return False
+        if record_timeout:
+            task.last_timed_out_worker = session.worker_id
+            session.consecutive_timeouts += 1
+        task.state = TaskState.QUEUED
+        task.assigned_worker = None
+        self.pending_queue.append(active_tid)
+        return True
+
+    def _evict_dead_workers(self, now: Optional[float] = None) -> int:
+        check_now = time.perf_counter() if now is None else now
+        reclaimed_tasks = 0
+        for session in self.workers.values():
+            if session.state == WorkerState.ALIVE and (check_now - session.last_seen) >= self.worker_dead_sec:
+                session.state = WorkerState.DEAD
+                self.dead_worker_evictions += 1
+                if self._release_worker_task(session, record_timeout=True):
+                    reclaimed_tasks += 1
+        return reclaimed_tasks
+
+    def _mark_worker_alive(self, session: WorkerSession, addr: tuple[str, int], now: float) -> None:
+        session.address = addr
+        session.last_seen = now
+        session.consecutive_timeouts = 0
+        session.state = WorkerState.ALIVE
 
     def _send_packet(self, packet: RJDAPPacket, dst: tuple[str, int], note: str = "") -> bool:
         raw = packet.to_bytes()
@@ -390,12 +441,15 @@ class CommandHubServer:
                 max_concurrency=max(1, join_info.max_concurrency),
                 registered_at=now,
                 last_seen=now,
+                state=WorkerState.ALIVE,
             )
             self.workers[packet.worker_id] = session
         else:
-            session.address = addr
-            session.last_seen = now
-            session.consecutive_timeouts = 0
+            if addr != session.address or session.state == WorkerState.DEAD:
+                self._release_worker_task(session, record_timeout=False)
+            session.capabilities = join_info.capabilities
+            session.max_concurrency = max(1, join_info.max_concurrency)
+            self._mark_worker_alive(session, addr, now)
 
         ack_pkt = RJDAPPacket(
             msg_type=MessageType.WORKER_JOIN,
@@ -422,9 +476,7 @@ class CommandHubServer:
             self.malformed_packets_dropped += 1
             return
 
-        session.address = addr
-        session.last_seen = time.perf_counter()
-        session.consecutive_timeouts = 0
+        self._mark_worker_alive(session, addr, time.perf_counter())
 
         if len(self.committed_ledger) >= self.total_tasks:
             self._send_shutdown_to(packet.worker_id, addr)
@@ -452,11 +504,6 @@ class CommandHubServer:
             self.malformed_packets_dropped += 1
             return
 
-        now = time.perf_counter()
-        session.address = addr
-        session.last_seen = now
-        session.consecutive_timeouts = 0
-
         try:
             if isinstance(packet, ReassembledMessage):
                 result_data, _blob = TaskResultPayload.unpack_prefix(packet.payload)
@@ -470,6 +517,9 @@ class CommandHubServer:
         if task is None:
             self.malformed_packets_dropped += 1
             return
+
+        now = time.perf_counter()
+        self._mark_worker_alive(session, addr, now)
 
         if task.task_id in self.committed_ledger:
             committed = self.committed_ledger[task.task_id]
@@ -490,9 +540,15 @@ class CommandHubServer:
             self._send_packet(ack_pkt, addr, note="DUPLICATE_SUPPRESSED_REACK")
             if len(self.committed_ledger) >= self.total_tasks:
                 self._send_shutdown_to(packet.worker_id, addr)
+            elif session.active_task_id is None:
+                self._schedule_available_tasks()
             return
 
-        if task.state != TaskState.IN_FLIGHT or packet.fence_token != task.fence_token:
+        if (
+            task.state != TaskState.IN_FLIGHT
+            or packet.fence_token != task.fence_token
+            or packet.worker_id != task.assigned_worker
+        ):
             self.stale_results_fenced += 1
             ack_payload = AckResultPayload(
                 status_code=2,
@@ -508,6 +564,8 @@ class CommandHubServer:
                 payload=ack_payload.pack(),
             )
             self._send_packet(ack_pkt, addr, note="STALE_FENCE_REJECTED")
+            if session.active_task_id is None:
+                self._schedule_available_tasks()
             return
 
         task.state = TaskState.COMMITTED
@@ -561,18 +619,22 @@ class CommandHubServer:
             return
 
         now = time.perf_counter()
+        self._evict_dead_workers(now)
+
+        alive_ids = {
+            wid for wid, s in self.workers.items() if s.state == WorkerState.ALIVE
+        }
+        if not alive_ids:
+            return
+
         if self.dispatch_started_at is None:
             self.dispatch_started_at = now
 
-        alive_ids = {
-            wid for wid, s in self.workers.items() if not self._is_worker_dead(s, now)
-        }
-        idle_sessions = [s for s in self.workers.values() if s.active_task_id is None]
-        candidates = (
-            [s for s in idle_sessions if s.worker_id in alive_ids]
-            if alive_ids
-            else idle_sessions
-        )
+        candidates = [
+            s
+            for s in self.workers.values()
+            if s.state == WorkerState.ALIVE and s.active_task_id is None
+        ]
         candidates.sort(
             key=lambda s: (s.consecutive_timeouts, s.last_dispatched_at, s.worker_id)
         )
@@ -606,8 +668,10 @@ class CommandHubServer:
                 self.reassigned_task_count += 1
 
             now_disp = time.perf_counter()
-            task.attempt_num = min(255, task.attempt_num + 1)
-            task.fence_token = min(255, task.fence_token + 1)
+            if task.attempt_num >= MAX_ATTEMPT_NUM or task.fence_token >= MAX_FENCE_TOKEN:
+                self.saturation_guard_hits += 1
+            task.attempt_num = min(MAX_ATTEMPT_NUM, task.attempt_num + 1)
+            task.fence_token = min(MAX_FENCE_TOKEN, task.fence_token + 1)
             task.state = TaskState.IN_FLIGHT
             task.assigned_worker = session.worker_id
             task.dispatched_at = now_disp
@@ -633,32 +697,32 @@ class CommandHubServer:
                     if dispatch_pkt.flags & Flag.FRAG_MORE:
                         self.fragment_stats.fragments_sent += 1
 
-    def _check_timeouts(self) -> None:
+    def _check_timeouts(self, now: Optional[float] = None) -> None:
         self.fragment_reassembler.sweep()
+        check_now = time.perf_counter() if now is None else now
+        reclaimed_from_dead = self._evict_dead_workers(check_now)
         if len(self.workers) < self.min_workers:
             return
-        now = time.perf_counter()
+
         timeout_threshold = self._current_timeout_sec()
         timed_out_tasks: list[int] = []
         for task_id, task in self.tasks.items():
-            if task.state == TaskState.IN_FLIGHT and (now - task.dispatched_at) >= timeout_threshold:
+            if task.state == TaskState.IN_FLIGHT and (check_now - task.dispatched_at) >= timeout_threshold:
                 timed_out_tasks.append(task_id)
 
         for task_id in timed_out_tasks:
             task = self.tasks[task_id]
             prev_worker_id = task.assigned_worker
-            task.last_timed_out_worker = prev_worker_id
             if prev_worker_id is not None and prev_worker_id in self.workers:
-                prev_session = self.workers[prev_worker_id]
-                prev_session.consecutive_timeouts += 1
-                if prev_session.active_task_id == task_id:
-                    prev_session.active_task_id = None
-            task.state = TaskState.QUEUED
-            task.assigned_worker = None
-            self.pending_queue.append(task_id)
+                self._release_worker_task(self.workers[prev_worker_id], record_timeout=True)
+            else:
+                task.last_timed_out_worker = prev_worker_id
+                task.state = TaskState.QUEUED
+                task.assigned_worker = None
+                self.pending_queue.append(task_id)
 
-        if timed_out_tasks:
-            if not self.committed_ledger:
+        if reclaimed_from_dead or timed_out_tasks:
+            if timed_out_tasks and not self.committed_ledger:
                 self._uncommitted_timeout_rounds += 1
             self._schedule_available_tasks()
 
@@ -730,12 +794,20 @@ class CommandHubServer:
         per_worker_completed = {
             str(wid): session.completed_count for wid, session in sorted(self.workers.items())
         }
+        per_worker_state = {
+            str(wid): session.state.value for wid, session in sorted(self.workers.items())
+        }
+        alive_count = sum(1 for s in self.workers.values() if s.state == WorkerState.ALIVE)
+        dead_count = sum(1 for s in self.workers.values() if s.state == WorkerState.DEAD)
         return {
             "total_tasks": self.total_tasks,
             "committed_tasks": committed_count,
             "min_workers": self.min_workers,
             "registered_workers": len(self.workers),
+            "alive_workers": alive_count,
+            "dead_workers": dead_count,
             "timeout_ms": self.timeout_ms,
+            "worker_dead_ms": self.worker_dead_ms,
             "current_rto_ms": round(self._current_timeout_sec() * 1000.0, 3),
             "range_size": self.range_size,
             "seed": self.seed,
@@ -745,6 +817,8 @@ class CommandHubServer:
             "duplicate_results_dropped": self.duplicate_results_dropped,
             "stale_results_fenced": self.stale_results_fenced,
             "malformed_packets_dropped": self.malformed_packets_dropped,
+            "dead_worker_evictions": self.dead_worker_evictions,
+            "saturation_guard_hits": self.saturation_guard_hits,
             "socket_errors_handled": self.socket_errors_handled,
             "socket_send_errors": self.socket_send_errors,
             "socket_recv_errors": self.socket_recv_errors,
@@ -754,6 +828,7 @@ class CommandHubServer:
             "bytes_tx": self.bytes_tx,
             "bytes_rx": self.bytes_rx,
             "per_worker_completed": per_worker_completed,
+            "per_worker_state": per_worker_state,
             **asdict(self.fragment_stats),
         }
 
@@ -844,6 +919,12 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         default=200,
         help="Task lease timeout in milliseconds before reassignment (default: 200)",
     )
+    parser.add_argument(
+        "--worker-dead-ms",
+        type=int,
+        default=DEFAULT_WORKER_DEAD_MS,
+        help=f"Worker heartbeat timeout in milliseconds before marking DEAD (default: {DEFAULT_WORKER_DEAD_MS})",
+    )
     parser.add_argument("--range-size", type=int, default=64, help="Hashes per task (default: 64)")
     parser.add_argument("--seed", type=int, default=2026, help="Deterministic seed (default: 2026)")
     parser.add_argument(
@@ -917,12 +998,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         tasks_csv_path=args.tasks_csv,
         run_id=args.run_id,
         scenario=args.scenario,
+        worker_dead_ms=args.worker_dead_ms,
         shutdown_linger_ms=args.shutdown_linger_ms,
         dispatch_blob_bytes=args.dispatch_blob_bytes,
     )
     print(
         f"[SERVER] Listening on {server.bound_address[0]}:{server.bound_address[1]} "
-        f"(tasks={args.tasks}, min_workers={args.min_workers}, timeout_ms={args.timeout_ms})",
+        f"(tasks={args.tasks}, min_workers={args.min_workers}, "
+        f"timeout_ms={args.timeout_ms}, worker_dead_ms={server.worker_dead_ms})",
         flush=True,
     )
     summary = server.run_until_complete(max_runtime_sec=args.max_runtime)
