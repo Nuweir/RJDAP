@@ -618,7 +618,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     summary = worker.run(max_runtime_sec=args.max_runtime)
     print(f"[WORKER {args.worker_id}] Summary: {json.dumps(summary)}", flush=True)
-    return 0 if summary["registered"] and summary["tasks_executed"] > 0 else 1
+    return 0 if summary["registered"] else 1
 
 
 if __name__ == "__main__":

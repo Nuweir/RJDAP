@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -18,8 +19,10 @@ from rjdap.protocol import (
     RJDAPPacket,
     TaskDispatchPayload,
     TaskResultPayload,
+    WorkerJoinPayload,
 )
 from rjdap.worker import PendingResultEntry, WorkerNodeClient
+from rjdap.worker import main as worker_main
 
 
 class FakeSocket:
@@ -45,6 +48,15 @@ class FakeSocket:
                 raise effect
             return effect
         raise socket.timeout()
+
+    def bind(self, addr):
+        self._addr = addr
+
+    def settimeout(self, timeout):
+        pass
+
+    def getsockname(self):
+        return getattr(self, "_addr", ("127.0.0.1", 50001))
 
     def close(self):
         pass
@@ -248,6 +260,38 @@ class TestWorkerResilience(unittest.TestCase):
             self.assertEqual(worker.socket_send_errors, 1)
         finally:
             self._close(worker, real_sock)
+
+    def test_worker_cli_exit_code_for_zero_tasks_when_registered(self) -> None:
+        addr = ("127.0.0.1", 9999)
+        join_ack = RJDAPPacket(
+            msg_type=MessageType.WORKER_JOIN,
+            flags=Flag.SYN | Flag.ACK,
+            worker_id=1,
+            task_id=0,
+            attempt_num=0,
+            fence_token=0,
+            payload=WorkerJoinPayload(1, 1, 50001).pack(),
+        ).to_bytes()
+        shutdown = _shutdown_datagram(1)
+        cases = (
+            ([(join_ack, addr), (shutdown, addr)], 0),
+            ([(shutdown, addr)], 1),
+        )
+        for recv_effects, expected_rc in cases:
+            with self.subTest(expected_rc=expected_rc), tempfile.TemporaryDirectory() as td:
+                fake_sock = FakeSocket(recv_effects=recv_effects)
+                with mock.patch("rjdap.worker.socket.socket", return_value=fake_sock):
+                    rc = worker_main(
+                        [
+                            "--worker-id",
+                            "1",
+                            "--max-runtime",
+                            "0.5",
+                            "--log-file",
+                            str(Path(td) / "w.log"),
+                        ]
+                    )
+                self.assertEqual(rc, expected_rc)
 
 
 if __name__ == "__main__":
