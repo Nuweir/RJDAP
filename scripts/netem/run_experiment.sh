@@ -33,7 +33,8 @@ cleanup() {
   sudo ip netns exec "$NS" tc qdisc del dev "$HUB_IF" root 2>/dev/null
   bash "$ROOT/scripts/netem/topology.sh" down >/dev/null 2>&1
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'echo "interrupted"; exit 130' INT TERM
 
 apply_netem() {
   case "$SCENARIO" in
@@ -87,6 +88,7 @@ if [ "$SCENARIO" = "crash" ]; then
   wait "${WPIDS[0]}" 2>/dev/null || true          # reap the killed process so it is not seen as alive
 fi
 
+while kill -0 "$SERVER_PID" 2>/dev/null; do sleep 0.2; done
 SERVER_RC=0
 wait "$SERVER_PID" || SERVER_RC=$?
 
