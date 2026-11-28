@@ -99,6 +99,9 @@ class WorkerNodeClient:
         self.completed_cache: dict[int, TaskResultPayload] = {}
         self.unacked_results: dict[int, PendingResultEntry] = {}
         self.result_blob: bytes = b""
+        self._active_task_id: Optional[int] = None
+        self._active_attempt_num: int = 0
+        self._active_fence_token: int = 0
 
         self.tasks_executed: int = 0
         self.acks_received: int = 0
@@ -190,16 +193,35 @@ class WorkerNodeClient:
         if self._send_packet(pkt, note="WORKER_JOIN_SYN") and is_retry:
             self.join_retries += 1
 
+    def _current_heartbeat_state(self) -> tuple[int, int, int, int]:
+        """Return (active_task_id, attempt_num, fence_token, load_pct) for live heartbeats."""
+        if self._active_task_id is not None:
+            return (
+                self._active_task_id,
+                self._active_attempt_num,
+                self._active_fence_token,
+                100,
+            )
+        if self.unacked_results:
+            latest = next(reversed(self.unacked_results.values()))
+            return (latest.task_id, latest.attempt_num, latest.fence_token, 100)
+        return (0, 0, 0, 0)
+
     def send_heartbeat(self) -> None:
         now_ms = int(time.monotonic() * 1000) & 0xFFFFFFFF
-        hb = HeartbeatPayload(timestamp_ms=now_ms, active_task_id=0, load_pct=0)
+        active_task_id, attempt_num, fence_token, load_pct = self._current_heartbeat_state()
+        hb = HeartbeatPayload(
+            timestamp_ms=now_ms,
+            active_task_id=active_task_id,
+            load_pct=load_pct,
+        )
         pkt = RJDAPPacket(
             msg_type=MessageType.HEARTBEAT,
             flags=Flag.NONE,
             worker_id=self.worker_id,
-            task_id=0,
-            attempt_num=0,
-            fence_token=0,
+            task_id=active_task_id,
+            attempt_num=attempt_num,
+            fence_token=fence_token,
             payload=hb.pack(),
         )
         self.last_heartbeat_sent = time.monotonic()
@@ -368,17 +390,24 @@ class WorkerNodeClient:
             self.first_task_ns = dispatch_rx_ns
 
         task_id = message.task_id
-
-        if task_id in self.completed_cache:
-            result_payload = self.completed_cache[task_id]
-            res_flags = Flag.RETRANSMIT
-        else:
-            t0 = time.perf_counter_ns()
-            result_payload = execute_task_computation(task_id=task_id, dispatch=dispatch)
-            self.compute_time_ns_total += time.perf_counter_ns() - t0
-            self.completed_cache[task_id] = result_payload
-            self.tasks_executed += 1
-            res_flags = Flag.NONE
+        self._active_task_id = task_id
+        self._active_attempt_num = message.attempt_num
+        self._active_fence_token = message.fence_token
+        try:
+            if task_id in self.completed_cache:
+                result_payload = self.completed_cache[task_id]
+                res_flags = Flag.RETRANSMIT
+            else:
+                t0 = time.perf_counter_ns()
+                result_payload = execute_task_computation(task_id=task_id, dispatch=dispatch)
+                self.compute_time_ns_total += time.perf_counter_ns() - t0
+                self.completed_cache[task_id] = result_payload
+                self.tasks_executed += 1
+                res_flags = Flag.NONE
+        finally:
+            self._active_task_id = None
+            self._active_attempt_num = 0
+            self._active_fence_token = 0
 
         now = time.monotonic()
         self.unacked_results[task_id] = PendingResultEntry(
@@ -406,7 +435,9 @@ class WorkerNodeClient:
         rx_context: Optional[tuple[tuple[str, int], RJDAPPacket, int, str]] = None,
     ) -> None:
         try:
-            _ack = AckResultPayload.unpack(message.payload)
+            ack = AckResultPayload.unpack(message.payload)
+            if ack.status_code not in (0, 1, 2):
+                raise ProtocolError(f"Invalid ACK_RESULT status_code: {ack.status_code}")
         except ProtocolError as exc:
             self.malformed_packets_dropped += 1
             if rx_context is not None:
@@ -421,10 +452,11 @@ class WorkerNodeClient:
         self.acks_received += 1
         entry = self.unacked_results.get(message.task_id)
         if entry is not None:
-            if message.flags & Flag.STALE_FENCE:
+            is_stale = bool(message.flags & Flag.STALE_FENCE) or ack.status_code == 2
+            if is_stale:
                 if entry.attempt_num <= message.attempt_num and entry.fence_token <= message.fence_token:
                     self.unacked_results.pop(message.task_id, None)
-            else:
+            elif message.fence_token >= entry.fence_token:
                 self.unacked_results.pop(message.task_id, None)
         self.last_active_ns = time.perf_counter_ns()
 

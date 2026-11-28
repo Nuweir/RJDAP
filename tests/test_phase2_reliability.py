@@ -17,6 +17,7 @@ from rjdap.protocol import (
     HeartbeatPayload,
     MessageType,
     RJDAPPacket,
+    TaskDispatchPayload,
     TaskResultPayload,
     WorkerJoinPayload,
     execute_task_computation,
@@ -685,6 +686,87 @@ class TestPhase2Reliability(unittest.TestCase):
                 self.assertEqual(len(rx_lines), 4)
             finally:
                 worker.close()
+
+    def test_ack_result_validates_status_code_and_fence_token(self) -> None:
+        worker = WorkerNodeClient(worker_id=1, server_host="127.0.0.1", server_port=9999)
+        addr = ("127.0.0.1", 9999)
+        try:
+            worker.unacked_results[5] = PendingResultEntry(
+                task_id=5,
+                attempt_num=2,
+                fence_token=2,
+                result=TaskResultPayload(1, 2, 3, 4),
+                last_sent_at=time.monotonic(),
+            )
+            steps = [
+                (Flag.ACK | Flag.COMMITTED, 9, 2, 2, 1, 0, True),   # invalid status_code
+                (Flag.ACK | Flag.COMMITTED, 0, 1, 1, 1, 1, True),   # older fence_token
+                (Flag.ACK | Flag.COMMITTED, 0, 2, 2, 1, 2, False),  # matching fence commits
+            ]
+            for flags, status, attempt, fence, exp_malformed, exp_acks, still_pending in steps:
+                ack = RJDAPPacket(
+                    msg_type=MessageType.ACK_RESULT,
+                    flags=flags,
+                    worker_id=1,
+                    task_id=5,
+                    attempt_num=attempt,
+                    fence_token=fence,
+                    payload=AckResultPayload(status_code=status, committed_worker_id=1).pack(),
+                )
+                worker.handle_datagram(ack.to_bytes(), addr)
+                self.assertEqual(worker.malformed_packets_dropped, exp_malformed)
+                self.assertEqual(worker.acks_received, exp_acks)
+                self.assertEqual(5 in worker.unacked_results, still_pending)
+        finally:
+            worker.close()
+
+    def test_live_heartbeat_payload_tracks_active_and_idle_state(self) -> None:
+        worker = WorkerNodeClient(worker_id=1, server_host="127.0.0.1", server_port=9999)
+        real_sock = worker.sock
+        fake_sock = _ScriptedSocket()
+        worker.sock = fake_sock
+        addr = ("127.0.0.1", 9999)
+        try:
+            worker.send_heartbeat()
+            idle_pkt = RJDAPPacket.from_bytes(fake_sock.sent[-1][0])
+            idle_hb = HeartbeatPayload.unpack(idle_pkt.payload)
+            self.assertEqual((idle_pkt.task_id, idle_hb.active_task_id, idle_hb.load_pct), (0, 0, 0))
+
+            disp = RJDAPPacket(
+                msg_type=MessageType.TASK_DISPATCH,
+                flags=Flag.NONE,
+                worker_id=1,
+                task_id=42,
+                attempt_num=2,
+                fence_token=3,
+                payload=TaskDispatchPayload(0, 8, 0, 1).pack(),
+            )
+            worker.handle_datagram(disp.to_bytes(), addr)
+            worker.send_heartbeat()
+            busy_pkt = RJDAPPacket.from_bytes(fake_sock.sent[-1][0])
+            busy_hb = HeartbeatPayload.unpack(busy_pkt.payload)
+            self.assertEqual(
+                (busy_pkt.task_id, busy_pkt.attempt_num, busy_pkt.fence_token, busy_hb.active_task_id, busy_hb.load_pct),
+                (42, 2, 3, 42, 100),
+            )
+
+            ack = RJDAPPacket(
+                msg_type=MessageType.ACK_RESULT,
+                flags=Flag.ACK | Flag.COMMITTED,
+                worker_id=1,
+                task_id=42,
+                attempt_num=2,
+                fence_token=3,
+                payload=AckResultPayload(status_code=0, committed_worker_id=1).pack(),
+            )
+            worker.handle_datagram(ack.to_bytes(), addr)
+            worker.send_heartbeat()
+            done_hb = HeartbeatPayload.unpack(RJDAPPacket.from_bytes(fake_sock.sent[-1][0]).payload)
+            self.assertEqual((done_hb.active_task_id, done_hb.load_pct), (0, 0))
+        finally:
+            worker.sock = real_sock
+            worker.close()
+            real_sock.close()
 
 
 if __name__ == "__main__":
