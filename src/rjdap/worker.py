@@ -7,6 +7,7 @@ import json
 import socket
 import sys
 import time
+import signal
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -521,6 +522,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--worker-id", type=int, required=True, help="Unique 16-bit Worker ID")
     parser.add_argument("--server-host", default="127.0.0.1", help="Command Hub IP address")
     parser.add_argument("--server-port", type=int, default=9999, help="Command Hub UDP port")
+    parser.add_argument("--bind-host", default="127.0.0.1", help="Local bind IP (default: 127.0.0.1)")
     parser.add_argument(
         "--retransmit-ms",
         type=int,
@@ -568,11 +570,13 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(argv)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     log_path = args.log_file or Path(f"logs/worker_{args.worker_id}.log")
     worker = WorkerNodeClient(
         worker_id=args.worker_id,
         server_host=args.server_host,
         server_port=args.server_port,
+        bind_host=args.bind_host,
         retransmit_ms=args.retransmit_ms,
         heartbeat_ms=args.heartbeat_ms,
         max_retransmissions=args.max_retransmissions,
