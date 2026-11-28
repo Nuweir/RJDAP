@@ -383,6 +383,42 @@ class TestFragmentationProtocol(unittest.TestCase):
             len(tombstone_reassembler._completed), MAX_REASSEMBLY_TOMBSTONES
         )
 
+    def test_buffer_cap_presweeps_expired_buffers(self) -> None:
+        stats = FragmentStats()
+        reassembler = FragmentReassembler(stats=stats)
+        for task_id in range(1, MAX_REASSEMBLY_BUFFERS + 1):
+            packet = _parsed(_fragments(b"e" * 600, task_id=task_id)[0])
+            self.assertIsNone(reassembler.add(packet, now_ns=START_NS))
+
+        # After TTL elapses, adding a new message should sweep expired buffers first
+        new_frags = [_parsed(p) for p in _fragments(b"n" * 600, task_id=999)]
+        self.assertIsNone(reassembler.add(new_frags[0], now_ns=START_NS + TTL_NS))
+        self.assertEqual(stats.reassembly_timeouts, MAX_REASSEMBLY_BUFFERS)
+        self.assertEqual(stats.fragments_dropped, 0)
+
+        reassembled = reassembler.add(new_frags[1], now_ns=START_NS + TTL_NS + 1)
+        self.assertIsNotNone(reassembled)
+        self.assertEqual(reassembled.payload, b"n" * 600)
+        self.assertEqual(stats.messages_reassembled, 1)
+
+    def test_reassembly_preserves_non_retransmit_flags(self) -> None:
+        cases = (
+            Flag.SYN,
+            Flag.ACK | Flag.COMMITTED,
+            Flag.SYN | Flag.ACK | Flag.RETRANSMIT,
+            Flag.ERR | Flag.SHUTDOWN,
+        )
+        for flags in cases:
+            with self.subTest(flags=flags):
+                payload = b"f" * 600
+                frags = [_parsed(p) for p in _fragments(payload, flags=flags)]
+                reassembler = FragmentReassembler()
+                self.assertIsNone(reassembler.add(frags[0], now_ns=START_NS))
+                reassembled = reassembler.add(frags[1], now_ns=START_NS + 1)
+                self.assertIsNotNone(reassembled)
+                self.assertEqual(reassembled.flags, flags)
+                self.assertFalse(reassembled.flags & Flag.FRAG_MORE)
+
 
 class TestWorkerFragmentation(unittest.TestCase):
     def test_malformed_fragment_logged_once(self) -> None:

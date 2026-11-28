@@ -510,7 +510,7 @@ class _FragmentBuffer:
     fence_token: int
     version: int
     magic: int
-    saw_retransmit: bool
+    flags: Flag
 
 
 class FragmentReassembler:
@@ -563,6 +563,10 @@ class FragmentReassembler:
                 return None
             del self._completed[key]
 
+        if len(self._buffers) >= MAX_REASSEMBLY_BUFFERS:
+            self.sweep(now_ns=now)
+
+        base_flags = Flag(int(packet.flags) & ~int(Flag.FRAG_MORE))
         buffer = self._buffers.get(key)
         if buffer is None:
             if len(self._buffers) >= MAX_REASSEMBLY_BUFFERS:
@@ -579,7 +583,7 @@ class FragmentReassembler:
                 fence_token=packet.fence_token,
                 version=packet.version,
                 magic=packet.magic,
-                saw_retransmit=bool(packet.flags & Flag.RETRANSMIT),
+                flags=base_flags,
             )
             self._buffers[key] = buffer
         elif buffer.total != total:
@@ -597,7 +601,7 @@ class FragmentReassembler:
             return None
 
         buffer.fragments[index] = chunk
-        buffer.saw_retransmit = buffer.saw_retransmit or bool(packet.flags & Flag.RETRANSMIT)
+        buffer.flags |= base_flags
         self.stats.fragments_received += 1
 
         if len(buffer.fragments) != buffer.total:
@@ -614,7 +618,7 @@ class FragmentReassembler:
         self.last_outcome = "FRAG_COMPLETE"
         return ReassembledMessage(
             msg_type=buffer.msg_type,
-            flags=Flag.RETRANSMIT if buffer.saw_retransmit else Flag.NONE,
+            flags=buffer.flags,
             worker_id=buffer.worker_id,
             task_id=buffer.task_id,
             attempt_num=buffer.attempt_num,
