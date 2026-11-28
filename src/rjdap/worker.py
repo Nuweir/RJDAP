@@ -7,6 +7,7 @@ import json
 import socket
 import sys
 import time
+import signal
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -569,6 +570,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(argv)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     log_path = args.log_file or Path(f"logs/worker_{args.worker_id}.log")
     worker = WorkerNodeClient(
         worker_id=args.worker_id,
