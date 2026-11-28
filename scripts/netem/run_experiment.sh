@@ -22,6 +22,9 @@ TS=$(date +%Y%m%d_%H%M%S)
 RUN_ID="${SCENARIO}_seed${SEED}_${TS}"
 OUT="$ROOT/results/$RUN_ID"
 ME=$(id -un)
+HOST_IF=veth_host
+CAPTURE=${CAPTURE:-1}          # set CAPTURE=0 to skip the pcap
+PCAP="$OUT/capture.pcap"
 WPIDS=()
 SERVER_PID=""
 mkdir -p "$OUT"
@@ -29,6 +32,7 @@ mkdir -p "$OUT"
 cleanup() {
   set +e
   for p in "${WPIDS[@]:-}"; do [ -n "$p" ] && kill -9 "$p" 2>/dev/null; done
+  sudo pkill -INT -f "tcpdump -i $HOST_IF" 2>/dev/null
   sudo ip netns pids "$NS" 2>/dev/null | xargs -r sudo kill -9 2>/dev/null
   sudo ip netns exec "$NS" tc qdisc del dev "$HUB_IF" root 2>/dev/null
   bash "$ROOT/scripts/netem/topology.sh" down >/dev/null 2>&1
@@ -47,9 +51,27 @@ apply_netem() {
   sudo ip netns exec "$NS" tc qdisc show dev "$HUB_IF" | tee "$OUT/netem_applied.txt"
 }
 
+start_capture() {
+  [ "$CAPTURE" = "1" ] || return 0
+  sudo tcpdump -i "$HOST_IF" -nn -U -s 0 -Z "$ME" -w "$PCAP" "udp port $PORT" \
+    > "$OUT/tcpdump.stderr" 2>&1 &
+  for _ in $(seq 1 30); do
+    grep -q "listening on" "$OUT/tcpdump.stderr" 2>/dev/null && return 0
+    sleep 0.1
+  done
+  echo "tcpdump did not start:"; cat "$OUT/tcpdump.stderr"; exit 1
+}
+
+stop_capture() {
+  [ "$CAPTURE" = "1" ] || return 0
+  sleep 0.5                                       # let the last packets arrive
+  sudo pkill -INT -f "tcpdump -i $HOST_IF" 2>/dev/null || true
+  sleep 0.5                                       # let tcpdump flush and close the file
+}
 sudo -v                                          # ask for the sudo password once, up front
 bash "$ROOT/scripts/netem/topology.sh" up
 apply_netem
+start_capture
 
 # ---- server: inside the namespace, running as your normal user ----
 sudo ip netns exec "$NS" sudo -u "$ME" env PYTHONPATH="$ROOT/src" python3 -m rjdap.server \
@@ -108,6 +130,7 @@ for i in "${!WPIDS[@]}"; do
   fi
 done
 sleep 0.5
+stop_capture
 
 {
   echo "run_id=$RUN_ID"; echo "scenario=$SCENARIO"; echo "seed=$SEED"
