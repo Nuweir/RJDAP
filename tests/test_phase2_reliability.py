@@ -2,6 +2,7 @@
 
 import socket
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -488,6 +489,202 @@ class TestPhase2Reliability(unittest.TestCase):
         custom_args = parse_args(["--worker-dead-ms", "750", "--timeout-ms", "120"])
         self.assertEqual(custom_args.worker_dead_ms, 750)
         self.assertEqual(custom_args.timeout_ms, 120)
+
+    def test_server_rx_log_matches_malformed_counter_on_payload_and_type_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            log_path = Path(td) / "server.log"
+            hub = CommandHubServer(
+                host="127.0.0.1",
+                port=0,
+                total_tasks=1,
+                min_workers=1,
+                log_path=log_path,
+                shutdown_linger_ms=0,
+            )
+            addr = ("127.0.0.1", 57001)
+            try:
+                bad_pkts = [
+                    # worker_id=0 on WORKER_JOIN
+                    RJDAPPacket(
+                        msg_type=MessageType.WORKER_JOIN,
+                        flags=Flag.SYN,
+                        worker_id=0,
+                        task_id=0,
+                        attempt_num=0,
+                        fence_token=0,
+                        payload=WorkerJoinPayload(1, 1, 57001).pack(),
+                    ),
+                    # bad WORKER_JOIN payload length
+                    RJDAPPacket(
+                        msg_type=MessageType.WORKER_JOIN,
+                        flags=Flag.SYN,
+                        worker_id=1,
+                        task_id=0,
+                        attempt_num=0,
+                        fence_token=0,
+                        payload=b"\x01\x02",
+                    ),
+                    # unexpected message type on server
+                    RJDAPPacket(
+                        msg_type=MessageType.TASK_DISPATCH,
+                        flags=Flag.NONE,
+                        worker_id=1,
+                        task_id=1,
+                        attempt_num=1,
+                        fence_token=1,
+                        payload=b"x" * 16,
+                    ),
+                    # TASK_RESULT from unregistered worker
+                    RJDAPPacket(
+                        msg_type=MessageType.TASK_RESULT,
+                        flags=Flag.NONE,
+                        worker_id=99,
+                        task_id=1,
+                        attempt_num=1,
+                        fence_token=1,
+                        payload=TaskResultPayload(0, 0, 0, 1).pack(),
+                    ),
+                ]
+                for pkt in bad_pkts:
+                    hub.handle_datagram(pkt.to_bytes(), addr)
+
+                # Heartbeat from unregistered worker should not log VALID
+                hb_unknown = RJDAPPacket(
+                    msg_type=MessageType.HEARTBEAT,
+                    flags=Flag.NONE,
+                    worker_id=99,
+                    task_id=0,
+                    attempt_num=0,
+                    fence_token=0,
+                    payload=HeartbeatPayload(timestamp_ms=10).pack(),
+                )
+                hub.handle_datagram(hb_unknown.to_bytes(), addr)
+
+                # Register worker 1 cleanly and send malformed TASK_RESULT payload + unknown task_id
+                hub.handle_datagram(self._join_pkt(1, 57001), addr)
+                hub.handle_datagram(
+                    RJDAPPacket(
+                        msg_type=MessageType.TASK_RESULT,
+                        flags=Flag.NONE,
+                        worker_id=1,
+                        task_id=1,
+                        attempt_num=1,
+                        fence_token=1,
+                        payload=b"\x00\x01",
+                    ).to_bytes(),
+                    addr,
+                )
+                hub.handle_datagram(
+                    RJDAPPacket(
+                        msg_type=MessageType.TASK_RESULT,
+                        flags=Flag.NONE,
+                        worker_id=1,
+                        task_id=999,
+                        attempt_num=1,
+                        fence_token=1,
+                        payload=TaskResultPayload(0, 0, 0, 1).pack(),
+                    ).to_bytes(),
+                    addr,
+                )
+
+                hub.logger.close()
+                rx_lines = [
+                    line
+                    for line in log_path.read_text(encoding="utf-8").splitlines()
+                    if "| dir=RX |" in line
+                ]
+                valid_lines = [line for line in rx_lines if "| status=VALID" in line]
+                drop_lines = [
+                    line
+                    for line in rx_lines
+                    if "| status=DROP_MALFORMED" in line or "| status=UNEXPECTED_TYPE" in line
+                ]
+                unknown_lines = [line for line in rx_lines if "| status=UNKNOWN_WORKER" in line]
+
+                # Only the single valid WORKER_JOIN should be logged as VALID
+                self.assertEqual(len(valid_lines), 1)
+                self.assertEqual(len(unknown_lines), 1)
+                self.assertEqual(hub.malformed_packets_dropped, 6)
+                self.assertEqual(len(drop_lines), hub.malformed_packets_dropped)
+                self.assertEqual(len(rx_lines), 8)
+            finally:
+                hub.close()
+
+    def test_worker_rx_log_matches_malformed_counter_on_payload_and_type_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            log_path = Path(td) / "worker.log"
+            worker = WorkerNodeClient(
+                worker_id=1,
+                server_host="127.0.0.1",
+                server_port=9999,
+                log_path=log_path,
+            )
+            addr = ("127.0.0.1", 9999)
+            try:
+                bad_pkts = [
+                    # bad TASK_DISPATCH length (17 bytes)
+                    RJDAPPacket(
+                        msg_type=MessageType.TASK_DISPATCH,
+                        flags=Flag.NONE,
+                        worker_id=1,
+                        task_id=1,
+                        attempt_num=1,
+                        fence_token=1,
+                        payload=b"x" * 17,
+                    ),
+                    # bad ACK_RESULT payload length
+                    RJDAPPacket(
+                        msg_type=MessageType.ACK_RESULT,
+                        flags=Flag.ACK,
+                        worker_id=1,
+                        task_id=1,
+                        attempt_num=1,
+                        fence_token=1,
+                        payload=b"\x00\x01",
+                    ),
+                    # unexpected type on worker
+                    RJDAPPacket(
+                        msg_type=MessageType.TASK_RESULT,
+                        flags=Flag.NONE,
+                        worker_id=1,
+                        task_id=1,
+                        attempt_num=1,
+                        fence_token=1,
+                        payload=TaskResultPayload(0, 0, 0, 1).pack(),
+                    ),
+                    # WORKER_JOIN missing Flag.ACK
+                    RJDAPPacket(
+                        msg_type=MessageType.WORKER_JOIN,
+                        flags=Flag.SYN,
+                        worker_id=1,
+                        task_id=0,
+                        attempt_num=0,
+                        fence_token=0,
+                        payload=WorkerJoinPayload(1, 1, 9999).pack(),
+                    ),
+                ]
+                for pkt in bad_pkts:
+                    worker.handle_datagram(pkt.to_bytes(), addr)
+
+                worker.logger.close()
+                rx_lines = [
+                    line
+                    for line in log_path.read_text(encoding="utf-8").splitlines()
+                    if "| dir=RX |" in line
+                ]
+                valid_lines = [line for line in rx_lines if "| status=VALID" in line]
+                drop_lines = [
+                    line
+                    for line in rx_lines
+                    if "| status=DROP_MALFORMED" in line or "| status=UNEXPECTED_TYPE" in line
+                ]
+
+                self.assertEqual(valid_lines, [])
+                self.assertEqual(worker.malformed_packets_dropped, 4)
+                self.assertEqual(len(drop_lines), worker.malformed_packets_dropped)
+                self.assertEqual(len(rx_lines), 4)
+            finally:
+                worker.close()
 
 
 if __name__ == "__main__":

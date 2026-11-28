@@ -337,22 +337,33 @@ class CommandHubServer:
     # Datagram Ingress and Reassembly
     # ==========================================================================
 
+    def _log_rx(
+        self,
+        addr: tuple[str, int],
+        packet: Optional[RJDAPPacket],
+        raw_len: int,
+        status: str,
+        note: str = "",
+    ) -> None:
+        self.logger.log_packet(
+            direction="RX",
+            src=addr,
+            dst=self.bound_address,
+            packet=packet,
+            raw_len=raw_len,
+            status=status,
+            note=note,
+        )
+
     def handle_datagram(self, raw: bytes, addr: tuple[str, int]) -> None:
         self.packets_rx += 1
         self.bytes_rx += len(raw)
+        raw_len = len(raw)
         try:
             packet = RJDAPPacket.from_bytes(raw)
         except ProtocolError as exc:
             self.malformed_packets_dropped += 1
-            self.logger.log_packet(
-                direction="RX",
-                src=addr,
-                dst=self.bound_address,
-                packet=None,
-                raw_len=len(raw),
-                status="DROP_MALFORMED",
-                note=str(exc),
-            )
+            self._log_rx(addr, None, raw_len, status="DROP_MALFORMED", note=str(exc))
             return
 
         if packet.flags & Flag.FRAG_MORE:
@@ -360,23 +371,13 @@ class CommandHubServer:
                 reassembled = self.fragment_reassembler.add(packet)
             except ProtocolError as exc:
                 self.malformed_packets_dropped += 1
-                self.logger.log_packet(
-                    direction="RX",
-                    src=addr,
-                    dst=self.bound_address,
-                    packet=packet,
-                    raw_len=len(raw),
-                    status="DROP_MALFORMED",
-                    note=str(exc),
-                )
+                self._log_rx(addr, packet, raw_len, status="DROP_MALFORMED", note=str(exc))
                 return
             if reassembled is None:
-                self.logger.log_packet(
-                    direction="RX",
-                    src=addr,
-                    dst=self.bound_address,
-                    packet=packet,
-                    raw_len=len(raw),
+                self._log_rx(
+                    addr,
+                    packet,
+                    raw_len,
                     status="VALID",
                     note=self.fragment_reassembler.last_outcome,
                 )
@@ -385,34 +386,25 @@ class CommandHubServer:
         else:
             message = MessageView.from_packet(packet)
 
-        self.logger.log_packet(
-            direction="RX",
-            src=addr,
-            dst=self.bound_address,
-            packet=packet,
-            raw_len=len(raw),
-            status="VALID",
-            note=(
-                self.fragment_reassembler.last_outcome
-                if isinstance(message, ReassembledMessage)
-                else ""
-            ),
+        frag_note = (
+            self.fragment_reassembler.last_outcome
+            if isinstance(message, ReassembledMessage)
+            else ""
         )
+        rx_context = (addr, packet, raw_len, frag_note)
 
         if message.msg_type == MessageType.WORKER_JOIN:
-            self._handle_worker_join(message, addr)
+            self._handle_worker_join(message, addr, rx_context=rx_context)
         elif message.msg_type == MessageType.HEARTBEAT:
-            self._handle_heartbeat(message, addr)
+            self._handle_heartbeat(message, addr, rx_context=rx_context)
         elif message.msg_type == MessageType.TASK_RESULT:
-            self._handle_task_result(message, addr)
+            self._handle_task_result(message, addr, rx_context=rx_context)
         else:
             self.malformed_packets_dropped += 1
-            self.logger.log_packet(
-                direction="RX",
-                src=addr,
-                dst=self.bound_address,
-                packet=packet,
-                raw_len=len(raw),
+            self._log_rx(
+                addr,
+                packet,
+                raw_len,
                 status="UNEXPECTED_TYPE",
                 note=f"Server does not accept {message.msg_type.name}",
             )
@@ -421,15 +413,31 @@ class CommandHubServer:
     # Registration and Heartbeats
     # ==========================================================================
 
-    def _handle_worker_join(self, packet: MessageView, addr: tuple[str, int]) -> None:
+    def _handle_worker_join(
+        self,
+        packet: MessageView,
+        addr: tuple[str, int],
+        *,
+        rx_context: Optional[tuple[tuple[str, int], RJDAPPacket, int, str]] = None,
+    ) -> None:
         if packet.worker_id == 0:
             self.malformed_packets_dropped += 1
+            if rx_context is not None:
+                ctx_addr, raw_pkt, raw_len, _ = rx_context
+                self._log_rx(ctx_addr, raw_pkt, raw_len, status="DROP_MALFORMED", note="Invalid worker_id=0")
             return
         try:
             join_info = WorkerJoinPayload.unpack(packet.payload)
-        except ProtocolError:
+        except ProtocolError as exc:
             self.malformed_packets_dropped += 1
+            if rx_context is not None:
+                ctx_addr, raw_pkt, raw_len, _ = rx_context
+                self._log_rx(ctx_addr, raw_pkt, raw_len, status="DROP_MALFORMED", note=str(exc))
             return
+
+        if rx_context is not None:
+            ctx_addr, raw_pkt, raw_len, frag_note = rx_context
+            self._log_rx(ctx_addr, raw_pkt, raw_len, status="VALID", note=frag_note)
 
         now = time.perf_counter()
         session = self.workers.get(packet.worker_id)
@@ -466,15 +474,37 @@ class CommandHubServer:
             return
         self._schedule_available_tasks()
 
-    def _handle_heartbeat(self, packet: MessageView, addr: tuple[str, int]) -> None:
+    def _handle_heartbeat(
+        self,
+        packet: MessageView,
+        addr: tuple[str, int],
+        *,
+        rx_context: Optional[tuple[tuple[str, int], RJDAPPacket, int, str]] = None,
+    ) -> None:
         session = self.workers.get(packet.worker_id)
         if session is None:
+            if rx_context is not None:
+                ctx_addr, raw_pkt, raw_len, _ = rx_context
+                self._log_rx(
+                    ctx_addr,
+                    raw_pkt,
+                    raw_len,
+                    status="UNKNOWN_WORKER",
+                    note=f"Unregistered worker_id={packet.worker_id}",
+                )
             return
         try:
             hb = HeartbeatPayload.unpack(packet.payload)
-        except ProtocolError:
+        except ProtocolError as exc:
             self.malformed_packets_dropped += 1
+            if rx_context is not None:
+                ctx_addr, raw_pkt, raw_len, _ = rx_context
+                self._log_rx(ctx_addr, raw_pkt, raw_len, status="DROP_MALFORMED", note=str(exc))
             return
+
+        if rx_context is not None:
+            ctx_addr, raw_pkt, raw_len, frag_note = rx_context
+            self._log_rx(ctx_addr, raw_pkt, raw_len, status="VALID", note=frag_note)
 
         self._mark_worker_alive(session, addr, time.perf_counter())
 
@@ -498,10 +528,25 @@ class CommandHubServer:
     # IRCL Commit and Lease Fencing
     # ==========================================================================
 
-    def _handle_task_result(self, packet: MessageView, addr: tuple[str, int]) -> None:
+    def _handle_task_result(
+        self,
+        packet: MessageView,
+        addr: tuple[str, int],
+        *,
+        rx_context: Optional[tuple[tuple[str, int], RJDAPPacket, int, str]] = None,
+    ) -> None:
         session = self.workers.get(packet.worker_id)
         if session is None:
             self.malformed_packets_dropped += 1
+            if rx_context is not None:
+                ctx_addr, raw_pkt, raw_len, _ = rx_context
+                self._log_rx(
+                    ctx_addr,
+                    raw_pkt,
+                    raw_len,
+                    status="DROP_MALFORMED",
+                    note=f"Unknown worker_id={packet.worker_id}",
+                )
             return
 
         try:
@@ -509,14 +554,30 @@ class CommandHubServer:
                 result_data, _blob = TaskResultPayload.unpack_prefix(packet.payload)
             else:
                 result_data = TaskResultPayload.unpack(packet.payload)
-        except ProtocolError:
+        except ProtocolError as exc:
             self.malformed_packets_dropped += 1
+            if rx_context is not None:
+                ctx_addr, raw_pkt, raw_len, _ = rx_context
+                self._log_rx(ctx_addr, raw_pkt, raw_len, status="DROP_MALFORMED", note=str(exc))
             return
 
         task = self.tasks.get(packet.task_id)
         if task is None:
             self.malformed_packets_dropped += 1
+            if rx_context is not None:
+                ctx_addr, raw_pkt, raw_len, _ = rx_context
+                self._log_rx(
+                    ctx_addr,
+                    raw_pkt,
+                    raw_len,
+                    status="DROP_MALFORMED",
+                    note=f"Unknown task_id={packet.task_id}",
+                )
             return
+
+        if rx_context is not None:
+            ctx_addr, raw_pkt, raw_len, frag_note = rx_context
+            self._log_rx(ctx_addr, raw_pkt, raw_len, status="VALID", note=frag_note)
 
         now = time.perf_counter()
         self._mark_worker_alive(session, addr, now)

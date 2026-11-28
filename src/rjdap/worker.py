@@ -209,32 +209,36 @@ class WorkerNodeClient:
     # Datagram Ingress and Reassembly
     # ==========================================================================
 
+    def _log_rx(
+        self,
+        addr: tuple[str, int],
+        packet: Optional[RJDAPPacket],
+        raw_len: int,
+        status: str,
+        note: str = "",
+    ) -> None:
+        self.logger.log_packet(
+            direction="RX",
+            src=addr,
+            dst=self.bound_address,
+            packet=packet,
+            raw_len=raw_len,
+            status=status,
+            note=note,
+        )
+
     def handle_datagram(self, raw: bytes, addr: tuple[str, int]) -> None:
+        raw_len = len(raw)
         try:
             packet = RJDAPPacket.from_bytes(raw)
         except ProtocolError as exc:
             self.malformed_packets_dropped += 1
-            self.logger.log_packet(
-                direction="RX",
-                src=addr,
-                dst=self.bound_address,
-                packet=None,
-                raw_len=len(raw),
-                status="DROP_MALFORMED",
-                note=str(exc),
-            )
+            self._log_rx(addr, None, raw_len, status="DROP_MALFORMED", note=str(exc))
             return
 
         if packet.worker_id != self.worker_id:
             self.malformed_packets_dropped += 1
-            self.logger.log_packet(
-                direction="RX",
-                src=addr,
-                dst=self.bound_address,
-                packet=packet,
-                raw_len=len(raw),
-                status="WRONG_WORKER_ID",
-            )
+            self._log_rx(addr, packet, raw_len, status="WRONG_WORKER_ID")
             return
 
         if packet.flags & Flag.FRAG_MORE:
@@ -242,23 +246,13 @@ class WorkerNodeClient:
                 reassembled = self.fragment_reassembler.add(packet)
             except ProtocolError as exc:
                 self.malformed_packets_dropped += 1
-                self.logger.log_packet(
-                    direction="RX",
-                    src=addr,
-                    dst=self.bound_address,
-                    packet=packet,
-                    raw_len=len(raw),
-                    status="DROP_MALFORMED",
-                    note=str(exc),
-                )
+                self._log_rx(addr, packet, raw_len, status="DROP_MALFORMED", note=str(exc))
                 return
             if reassembled is None:
-                self.logger.log_packet(
-                    direction="RX",
-                    src=addr,
-                    dst=self.bound_address,
-                    packet=packet,
-                    raw_len=len(raw),
+                self._log_rx(
+                    addr,
+                    packet,
+                    raw_len,
                     status="VALID",
                     note=self.fragment_reassembler.last_outcome,
                 )
@@ -267,36 +261,50 @@ class WorkerNodeClient:
         else:
             message = MessageView.from_packet(packet)
 
-        self.logger.log_packet(
-            direction="RX",
-            src=addr,
-            dst=self.bound_address,
-            packet=packet,
-            raw_len=len(raw),
-            status="VALID",
-            note=(
-                self.fragment_reassembler.last_outcome
-                if isinstance(message, ReassembledMessage)
-                else ""
-            ),
+        frag_note = (
+            self.fragment_reassembler.last_outcome
+            if isinstance(message, ReassembledMessage)
+            else ""
         )
+        rx_context = (addr, packet, raw_len, frag_note)
 
         if message.msg_type == MessageType.WORKER_JOIN and (message.flags & Flag.ACK):
+            try:
+                WorkerJoinPayload.unpack(message.payload)
+            except ProtocolError as exc:
+                self.malformed_packets_dropped += 1
+                self._log_rx(addr, packet, raw_len, status="DROP_MALFORMED", note=str(exc))
+                return
+            self._log_rx(addr, packet, raw_len, status="VALID", note=frag_note)
             self.registered = True
             self.join_retries = 0
             self.last_heartbeat_sent = time.monotonic()
         elif message.msg_type == MessageType.HEARTBEAT:
+            try:
+                HeartbeatPayload.unpack(message.payload)
+            except ProtocolError as exc:
+                self.malformed_packets_dropped += 1
+                self._log_rx(addr, packet, raw_len, status="DROP_MALFORMED", note=str(exc))
+                return
+            self._log_rx(addr, packet, raw_len, status="VALID", note=frag_note)
             if message.flags & Flag.SHUTDOWN:
                 if self.shutdown_ns is None:
                     self.shutdown_ns = time.perf_counter_ns()
                 self.unacked_results.clear()
                 self.should_stop = True
         elif message.msg_type == MessageType.TASK_DISPATCH:
-            self._handle_task_dispatch(message)
+            self._handle_task_dispatch(message, rx_context=rx_context)
         elif message.msg_type == MessageType.ACK_RESULT:
-            self._handle_ack_result(message)
+            self._handle_ack_result(message, rx_context=rx_context)
         else:
             self.malformed_packets_dropped += 1
+            self._log_rx(
+                addr,
+                packet,
+                raw_len,
+                status="UNEXPECTED_TYPE",
+                note=f"Worker does not accept {message.msg_type.name}",
+            )
 
     # ==========================================================================
     # Task Execution and ACK Handling
@@ -331,15 +339,27 @@ class WorkerNodeClient:
                 all_sent = False
         return all_sent
 
-    def _handle_task_dispatch(self, message: MessageView) -> None:
+    def _handle_task_dispatch(
+        self,
+        message: MessageView,
+        *,
+        rx_context: Optional[tuple[tuple[str, int], RJDAPPacket, int, str]] = None,
+    ) -> None:
         try:
             if isinstance(message, ReassembledMessage):
                 dispatch, _blob = TaskDispatchPayload.unpack_prefix(message.payload)
             else:
                 dispatch = TaskDispatchPayload.unpack(message.payload)
-        except ProtocolError:
+        except ProtocolError as exc:
             self.malformed_packets_dropped += 1
+            if rx_context is not None:
+                ctx_addr, raw_pkt, raw_len, _ = rx_context
+                self._log_rx(ctx_addr, raw_pkt, raw_len, status="DROP_MALFORMED", note=str(exc))
             return
+
+        if rx_context is not None:
+            ctx_addr, raw_pkt, raw_len, frag_note = rx_context
+            self._log_rx(ctx_addr, raw_pkt, raw_len, status="VALID", note=frag_note)
 
         self.registered = True
         self.join_retries = 0
@@ -379,12 +399,24 @@ class WorkerNodeClient:
         ):
             self.last_active_ns = time.perf_counter_ns()
 
-    def _handle_ack_result(self, message: MessageView) -> None:
+    def _handle_ack_result(
+        self,
+        message: MessageView,
+        *,
+        rx_context: Optional[tuple[tuple[str, int], RJDAPPacket, int, str]] = None,
+    ) -> None:
         try:
             _ack = AckResultPayload.unpack(message.payload)
-        except ProtocolError:
+        except ProtocolError as exc:
             self.malformed_packets_dropped += 1
+            if rx_context is not None:
+                ctx_addr, raw_pkt, raw_len, _ = rx_context
+                self._log_rx(ctx_addr, raw_pkt, raw_len, status="DROP_MALFORMED", note=str(exc))
             return
+
+        if rx_context is not None:
+            ctx_addr, raw_pkt, raw_len, frag_note = rx_context
+            self._log_rx(ctx_addr, raw_pkt, raw_len, status="VALID", note=frag_note)
 
         self.acks_received += 1
         entry = self.unacked_results.get(message.task_id)
