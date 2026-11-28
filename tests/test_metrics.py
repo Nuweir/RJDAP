@@ -310,6 +310,70 @@ class TestMetricsAndCSVExporters(unittest.TestCase):
             finally:
                 hub.close()
 
+    def test_standalone_server_summary_csv_populates_worker_columns(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            summary_csv = Path(tmpdir) / "run_summary.csv"
+            addr = ("127.0.0.1", 50002)
+            hub = CommandHubServer(
+                host="127.0.0.1",
+                port=0,
+                total_tasks=2,
+                min_workers=1,
+                timeout_ms=200,
+                seed=99,
+                summary_csv_path=summary_csv,
+                shutdown_linger_ms=0,
+                run_id="standalone_1",
+                scenario="loss",
+            )
+            try:
+                join_pkt = RJDAPPacket(
+                    msg_type=MessageType.WORKER_JOIN,
+                    flags=Flag.SYN,
+                    worker_id=1,
+                    task_id=0,
+                    attempt_num=0,
+                    fence_token=0,
+                    payload=WorkerJoinPayload(1, 1, addr[1]).pack(),
+                )
+                hub.handle_datagram(join_pkt.to_bytes(), addr)
+
+                for tid, flags in ((1, Flag.NONE), (2, Flag.RETRANSMIT)):
+                    task = hub.tasks[tid]
+                    res = execute_task_computation(tid, task.dispatch_payload)
+                    hub.handle_datagram(
+                        RJDAPPacket(
+                            msg_type=MessageType.TASK_RESULT,
+                            flags=flags,
+                            worker_id=1,
+                            task_id=tid,
+                            attempt_num=task.attempt_num,
+                            fence_token=task.fence_token,
+                            payload=res.pack(),
+                        ).to_bytes(),
+                        addr,
+                    )
+
+                hub.run_until_complete(max_runtime_sec=0.5)
+            finally:
+                hub.close()
+
+            with open(summary_csv, newline="", encoding="utf-8") as fh:
+                rows = list(csv.DictReader(fh))
+
+            self.assertEqual(len(rows), 1)
+            row = rows[0]
+            self.assertEqual(row["total_physical_executions"], "2")
+            self.assertEqual(row["total_result_retransmissions"], "1")
+            for col in (
+                "mean_worker_compute_time_ms",
+                "mean_worker_idle_time_ms",
+                "mean_worker_active_session_ms",
+                "worker_utilization_pct",
+            ):
+                self.assertNotEqual(row[col], "")
+                self.assertGreaterEqual(float(row[col]), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

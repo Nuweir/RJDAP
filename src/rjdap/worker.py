@@ -99,6 +99,7 @@ class WorkerNodeClient:
         self.completed_cache: dict[int, TaskResultPayload] = {}
         self.unacked_results: dict[int, PendingResultEntry] = {}
         self.result_blob: bytes = b""
+        self._highest_task_lease: dict[int, tuple[int, int]] = {}
         self._active_task_id: Optional[int] = None
         self._active_attempt_num: int = 0
         self._active_fence_token: int = 0
@@ -390,6 +391,18 @@ class WorkerNodeClient:
             self.first_task_ns = dispatch_rx_ns
 
         task_id = message.task_id
+        lease = (message.fence_token, message.attempt_num)
+        prev_lease = self._highest_task_lease.get(task_id)
+        if prev_lease is not None and lease < prev_lease:
+            return
+        existing_pending = self.unacked_results.get(task_id)
+        if existing_pending is not None and lease < (
+            existing_pending.fence_token,
+            existing_pending.attempt_num,
+        ):
+            return
+        self._highest_task_lease[task_id] = lease
+
         self._active_task_id = task_id
         self._active_attempt_num = message.attempt_num
         self._active_fence_token = message.fence_token

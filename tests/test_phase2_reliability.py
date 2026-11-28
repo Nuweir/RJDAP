@@ -768,6 +768,61 @@ class TestPhase2Reliability(unittest.TestCase):
             worker.close()
             real_sock.close()
 
+    def test_out_of_order_delayed_task_dispatch_preserves_newer_fence_token(self) -> None:
+        worker = WorkerNodeClient(worker_id=1, server_host="127.0.0.1", server_port=9999)
+        real_sock = worker.sock
+        fake_sock = _ScriptedSocket()
+        worker.sock = fake_sock
+        addr = ("127.0.0.1", 9999)
+        payload = TaskDispatchPayload(0, 8, 0, 1).pack()
+        try:
+            newer = RJDAPPacket(
+                msg_type=MessageType.TASK_DISPATCH,
+                flags=Flag.RETRANSMIT,
+                worker_id=1,
+                task_id=7,
+                attempt_num=2,
+                fence_token=2,
+                payload=payload,
+            )
+            older = RJDAPPacket(
+                msg_type=MessageType.TASK_DISPATCH,
+                flags=Flag.NONE,
+                worker_id=1,
+                task_id=7,
+                attempt_num=1,
+                fence_token=1,
+                payload=payload,
+            )
+            worker.handle_datagram(newer.to_bytes(), addr)
+            sent_after_newer = len(fake_sock.sent)
+            self.assertEqual(worker.unacked_results[7].fence_token, 2)
+
+            worker.handle_datagram(older.to_bytes(), addr)
+            self.assertEqual(worker.unacked_results[7].fence_token, 2)
+            self.assertEqual(worker.unacked_results[7].attempt_num, 2)
+            self.assertEqual(len(fake_sock.sent), sent_after_newer)
+
+            ack = RJDAPPacket(
+                msg_type=MessageType.ACK_RESULT,
+                flags=Flag.ACK | Flag.COMMITTED,
+                worker_id=1,
+                task_id=7,
+                attempt_num=2,
+                fence_token=2,
+                payload=AckResultPayload(status_code=0, committed_worker_id=1).pack(),
+            )
+            worker.handle_datagram(ack.to_bytes(), addr)
+            self.assertNotIn(7, worker.unacked_results)
+
+            worker.handle_datagram(older.to_bytes(), addr)
+            self.assertNotIn(7, worker.unacked_results)
+            self.assertEqual(len(fake_sock.sent), sent_after_newer)
+        finally:
+            worker.sock = real_sock
+            worker.close()
+            real_sock.close()
+
 
 if __name__ == "__main__":
     unittest.main()

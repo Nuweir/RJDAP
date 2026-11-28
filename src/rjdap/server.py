@@ -8,7 +8,7 @@ import socket
 import sys
 import time
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
@@ -98,6 +98,11 @@ class WorkerSession:
     completed_count: int = 0
     consecutive_timeouts: int = 0
     last_dispatched_at: float = 0.0
+    first_task_at: Optional[float] = None
+    last_active_at: Optional[float] = None
+    executed_task_ids: set[int] = field(default_factory=set)
+    compute_time_us_total: int = 0
+    result_retransmissions_seen: int = 0
 
 
 # ==============================================================================
@@ -581,6 +586,12 @@ class CommandHubServer:
 
         now = time.perf_counter()
         self._mark_worker_alive(session, addr, now)
+        session.last_active_at = now
+        if packet.flags & Flag.RETRANSMIT:
+            session.result_retransmissions_seen += 1
+        if packet.task_id not in session.executed_task_ids:
+            session.executed_task_ids.add(packet.task_id)
+            session.compute_time_us_total += result_data.compute_time_us
 
         if task.task_id in self.committed_ledger:
             committed = self.committed_ledger[task.task_id]
@@ -740,6 +751,9 @@ class CommandHubServer:
                 task.first_dispatched_at = now_disp
             session.active_task_id = task.task_id
             session.last_dispatched_at = now_disp
+            if session.first_task_at is None:
+                session.first_task_at = now_disp
+            session.last_active_at = now_disp
 
             dispatch_bytes = task.dispatch_payload.pack() + task.dispatch_blob
             note = f"DISPATCH_ATTEMPT_{task.attempt_num}_FENCE_{task.fence_token}"
@@ -835,6 +849,34 @@ class CommandHubServer:
                 }
             )
         return records
+
+    def _build_observed_worker_summaries(self) -> list[dict[str, Any]]:
+        summaries: list[dict[str, Any]] = []
+        for session in self.workers.values():
+            compute_ms = session.compute_time_us_total / 1000.0
+            if session.first_task_at is not None:
+                if session.state == WorkerState.ALIVE and self.completed_at is not None:
+                    end_ts = max(session.first_task_at, self.completed_at)
+                else:
+                    end_ts = max(
+                        session.first_task_at,
+                        session.last_active_at or session.last_seen,
+                    )
+                active_ms = (end_ts - session.first_task_at) * 1000.0
+            else:
+                active_ms = 0.0
+            idle_ms = max(0.0, active_ms - compute_ms)
+            summaries.append(
+                {
+                    "worker_id": session.worker_id,
+                    "tasks_executed": len(session.executed_task_ids),
+                    "result_retransmissions": session.result_retransmissions_seen,
+                    "compute_time_ms": round(compute_ms, 3),
+                    "active_session_ms": round(active_ms, 3),
+                    "worker_idle_time_ms": round(idle_ms, 3),
+                }
+            )
+        return summaries
 
     def get_summary(self) -> dict[str, Any]:
         total_time_ms = 0.0
@@ -935,6 +977,7 @@ class CommandHubServer:
                 export_run_summary_csv(
                     self.summary_csv_path,
                     summary,
+                    self._build_observed_worker_summaries(),
                     run_id=self.run_id,
                     scenario=self.scenario,
                     append=True,
