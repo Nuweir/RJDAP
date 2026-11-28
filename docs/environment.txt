@@ -1,0 +1,7 @@
+Test machine: native dual-boot Ubuntu (not a VM)
+OS:       Ubuntu 22.04.5 LTS
+Kernel:   6.8.0-149-generic
+Python:   3.10.12
+tc:       iproute2-5.15.0, libbpf 0.5.0
+tcpdump:  4.99.1
+TShark:   3.6.2 (Wireshark, Git v3.6.2 packaged as 3.6.2-2)
