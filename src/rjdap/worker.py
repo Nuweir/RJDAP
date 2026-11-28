@@ -521,6 +521,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--worker-id", type=int, required=True, help="Unique 16-bit Worker ID")
     parser.add_argument("--server-host", default="127.0.0.1", help="Command Hub IP address")
     parser.add_argument("--server-port", type=int, default=9999, help="Command Hub UDP port")
+    parser.add_argument("--bind-host", default="127.0.0.1", help="Local bind IP (default: 127.0.0.1)")
     parser.add_argument(
         "--retransmit-ms",
         type=int,
@@ -573,6 +574,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         worker_id=args.worker_id,
         server_host=args.server_host,
         server_port=args.server_port,
+        bind_host=args.bind_host,
         retransmit_ms=args.retransmit_ms,
         heartbeat_ms=args.heartbeat_ms,
         max_retransmissions=args.max_retransmissions,
