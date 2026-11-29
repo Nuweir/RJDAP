@@ -4,7 +4,7 @@
 **Scenario:** Distributed Fleet Defense  
 **Phase 1 Demo Video:** [Watch Demo Video (MP4)](https://file.garden/aes656e9Ula7v5aX/demo%20record%20-%20compressed.mp4) (`https://file.garden/aes656e9Ula7v5aX/demo%20record%20-%20compressed.mp4`)
 
-## Further Illustration of the Protocol :
+## Further Illustration of the Protocol ([rendered in manim](https://www.manim.community/)):
 
 
 https://github.com/user-attachments/assets/f92c9d05-3bf6-4fdd-bcb1-094fe255123b
