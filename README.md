@@ -9,6 +9,9 @@
 
 https://github.com/user-attachments/assets/f92c9d05-3bf6-4fdd-bcb1-094fe255123b
 
+SHA-256 Demonstration (rendered in [manim](https://www.manim.community/)):
+[Sha256rangescan.webm](https://github.com/user-attachments/assets/28e24ece-17fb-4f09-a94b-bd7a77cefd31)
+
 
 `RJDAP-LF v1` is a UDP-based job dispatch and result aggregation protocol written in Python 3 using only the standard library. A central Command Hub distributes 1,000 stateless SHA-256 range-scan tasks to a pool of worker nodes and tracks completions in an idempotent commit ledger (`IRCL`) with monotonic `Fence_Token` values so retransmissions or late worker results are never counted twice.
 
