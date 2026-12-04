@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Run ONE scenario with ONE seed.
-# Usage: bash scripts/netem/run_experiment.sh <baseline|crash|loss|delay> <seed>
+# Usage: bash scripts/netem/run_experiment.sh <baseline|crash|loss|delay|loss2|loss5> <seed>
+#   loss   = 10% (mandatory "Severe Loss" scenario)
+#   loss2  = 2%  \ intermediate points for the P2-19 multi-rate sweep
+#   loss5  = 5%  /  (baseline = 0%, loss = 10% are the end points)
 set -euo pipefail
 
-SCENARIO=${1:?usage: $0 <baseline|crash|loss|delay> <seed>}
-SEED=${2:?usage: $0 <baseline|crash|loss|delay> <seed>}
+SCENARIO=${1:?usage: $0 <baseline|crash|loss|delay|loss2|loss5> <seed>}
+SEED=${2:?usage: $0 <baseline|crash|loss|delay|loss2|loss5> <seed>}
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$ROOT"
 
@@ -43,8 +46,10 @@ trap 'echo "interrupted"; exit 130' INT TERM
 apply_netem() {
   case "$SCENARIO" in
     delay) sudo ip netns exec "$NS" tc qdisc add dev "$HUB_IF" root netem delay 150ms ;;
-    loss)  sudo ip netns exec "$NS" tc qdisc add dev "$HUB_IF" root netem loss 10% seed "$SEED" 2>/dev/null \
-           || sudo ip netns exec "$NS" tc qdisc add dev "$HUB_IF" root netem loss 10% ;;
+    loss|loss2|loss5)
+           case "$SCENARIO" in loss) LOSS_PCT=10 ;; loss2) LOSS_PCT=2 ;; loss5) LOSS_PCT=5 ;; esac
+           sudo ip netns exec "$NS" tc qdisc add dev "$HUB_IF" root netem loss ${LOSS_PCT}% seed "$SEED" 2>/dev/null \
+           || sudo ip netns exec "$NS" tc qdisc add dev "$HUB_IF" root netem loss ${LOSS_PCT}% ;;
     baseline|crash) ;;
     *) echo "unknown scenario: $SCENARIO" >&2; exit 2 ;;
   esac
