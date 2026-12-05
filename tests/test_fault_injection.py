@@ -322,17 +322,17 @@ class TestUDPFaultInjectionIntegration(unittest.TestCase):
 
     def test_severe_ten_percent_loss_suppresses_duplicates(self) -> None:
         server, workers, proxy = self._run_proxied_session(
-            total_tasks=48,
+            total_tasks=120,
             timeout_ms=80,
             worker_dead_ms=1000,
-            retransmit_ms=40,
+            retransmit_ms=30,
             heartbeat_ms=150,
             shutdown_linger_ms=150,
             seed=2026,
             inbound_loss_rate=0.10,
             outbound_loss_rate=0.10,
         )
-        self.assertEqual(server["committed_tasks"], 48)
+        self.assertEqual(server["committed_tasks"], 120)
         self.assertEqual(server["malformed_packets_dropped"], 0)
         self.assertGreaterEqual(proxy["dropped"], 1)
         self.assertGreaterEqual(server["duplicate_results_dropped"], 1)

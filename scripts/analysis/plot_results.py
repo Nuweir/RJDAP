@@ -50,22 +50,33 @@ plt.rcParams.update({"font.size": 10, "axes.grid": True, "grid.alpha": 0.3, "axe
                      "axes.spines.right": False, "figure.constrained_layout.use": True})
 
 
-def load_runs(results: Path) -> list[dict[str, Any]]:
+def load_runs(results: Path, *, from_csv: bool = False) -> list[dict[str, Any]]:
     csv_path = results / "summary" / "all_runs.csv"
-    if not csv_path.exists():
+    if not from_csv or not csv_path.exists():
         runs = aggregate.collect(results)
-        (results / "summary").mkdir(parents=True, exist_ok=True)
-        with open(csv_path, "w", newline="", encoding="utf-8") as fh:
-            w = csv.DictWriter(fh, fieldnames=aggregate.RUN_COLUMNS)
-            w.writeheader()
-            for r in runs:
-                w.writerow({k: ("" if r.get(k) is None else r.get(k)) for k in aggregate.RUN_COLUMNS})
+        if runs:
+            (results / "summary").mkdir(parents=True, exist_ok=True)
+            with open(csv_path, "w", newline="", encoding="utf-8") as fh:
+                w = csv.DictWriter(fh, fieldnames=aggregate.RUN_COLUMNS)
+                w.writeheader()
+                for r in runs:
+                    w.writerow({k: ("" if r.get(k) is None else r.get(k)) for k in aggregate.RUN_COLUMNS})
+    if not csv_path.exists():
+        return []
     with open(csv_path, newline="", encoding="utf-8") as fh:
         rows = list(csv.DictReader(fh))
+    complete_rows: list[dict[str, Any]] = []
     for r in rows:
         for k in aggregate.ALL_METRICS + ("loss_pct", "seed"):
             r[k] = aggregate._num(r.get(k))
-    return rows
+        if r.get("complete") in ("0", 0, False):
+            continue
+        committed = aggregate._num(r.get("committed_tasks"))
+        total = aggregate._num(r.get("total_tasks"))
+        if committed is not None and total is not None and (total <= 0 or committed != total):
+            continue
+        complete_rows.append(r)
+    return complete_rows
 
 
 def by_scenario(rows: list[dict[str, Any]], metric: str) -> dict[str, list[float]]:
@@ -122,7 +133,7 @@ def vs_loss(rows, metric, ylabel, title, path, dpi) -> bool:
     ax.set_xticklabels([f"{x} %" for x in xs])
     ax.set_xlabel("netem packet loss on Command Hub outbound link")
     ax.set_ylabel(ylabel)
-    ax.set_title(title + f"\n(5-repeat campaign, n = {', '.join(str(len(data[s])) for s in scs)} per point)", fontsize=10)
+    ax.set_title(title + f"\n(n = {', '.join(str(len(data[s])) for s in scs)} runs per point)", fontsize=10)
     ax.legend(frameon=False)
     fig.savefig(path, dpi=dpi)
     plt.close(fig)
@@ -154,15 +165,18 @@ def reassign_vs_dups(rows, path, dpi) -> bool:
     return True
 
 
-def latency_cdf(results: Path, path, dpi) -> bool:
+def latency_cdf(results: Path, rows: list[dict[str, Any]], path, dpi) -> bool:
     lat: dict[str, list[float]] = defaultdict(list)
-    for d in sorted(p for p in results.iterdir() if p.is_dir()):
-        m = aggregate.RUN_DIR_RE.match(d.name)
-        f = d / "tasks.csv"
-        if not (m and f.exists()):
+    for r in rows:
+        run_id = r.get("run_id")
+        scenario = r.get("scenario")
+        if not (run_id and scenario):
+            continue
+        f = results / run_id / "tasks.csv"
+        if not f.exists():
             continue
         with open(f, newline="", encoding="utf-8") as fh:
-            lat[m["scenario"]].extend(float(r["task_latency_ms"]) for r in csv.DictReader(fh))
+            lat[scenario].extend(float(row["task_latency_ms"]) for row in csv.DictReader(fh))
     scs = [s for s in ORDER if s in lat and lat[s]]
     if not scs:
         return False
@@ -189,11 +203,12 @@ def main() -> int:
     ap.add_argument("--results", type=Path, default=root / "results")
     ap.add_argument("--outdir", type=Path, default=None)
     ap.add_argument("--dpi", type=int, default=160)
+    ap.add_argument("--from-csv", action="store_true", help="read existing results/summary/all_runs.csv without re-scanning results/")
     args = ap.parse_args()
     outdir = args.outdir or args.results / "plots"
     outdir.mkdir(parents=True, exist_ok=True)
 
-    rows = load_runs(args.results)
+    rows = load_runs(args.results, from_csv=args.from_csv)
     if not rows:
         print("no runs found - run scripts/netem/run_all.sh first", file=sys.stderr)
         return 1
@@ -210,7 +225,7 @@ def main() -> int:
                                                          "Network loss vs. completion time", p, args.dpi)),
         ("fig5_worker_idle_time.png", lambda p: scenario_bars(rows, "worker_idle_time_ms", "mean worker idle time (ms)",
                                                              "Worker idle time (waiting for tasks) per scenario", p, args.dpi)),
-        ("fig6_task_latency_cdf.png", lambda p: latency_cdf(args.results, p, args.dpi)),
+        ("fig6_task_latency_cdf.png", lambda p: latency_cdf(args.results, rows, p, args.dpi)),
         ("fig7_reassign_vs_duplicates.png", lambda p: reassign_vs_dups(rows, p, args.dpi)),
     ]
     for name, fn in jobs:

@@ -27,7 +27,25 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-RUN_DIR_RE = re.compile(r"^(?P<scenario>[a-z0-9]+)_seed(?P<seed>\d+)_\d{8}_\d{6}$")
+RUN_DIR_RE = re.compile(r"^(?P<scenario>[a-z0-9]+)_seed(?P<seed>\d+)_(?P<ts>\d{8}_\d{6})$")
+
+
+def select_run_dirs(results: Path, *, all_dirs: bool = False) -> list[Path]:
+    if not results.is_dir():
+        return []
+    matched = [d for d in sorted(results.iterdir()) if d.is_dir() and RUN_DIR_RE.match(d.name)]
+    if all_dirs:
+        return matched
+    newest: dict[tuple[str, int], tuple[str, Path]] = {}
+    for d in matched:
+        m = RUN_DIR_RE.match(d.name)
+        assert m is not None
+        key = (m["scenario"], int(m["seed"]))
+        if key in newest:
+            print(f"[dup ] {key}: verifying {d.name}, skipping older {newest[key][1].name}", file=sys.stderr)
+        if key not in newest or m["ts"] >= newest[key][0]:
+            newest[key] = (m["ts"], d)
+    return [d for _ts, d in sorted(newest.values(), key=lambda item: item[1].name)]
 
 
 def parse_log(path: Path):
@@ -63,7 +81,8 @@ def verify_run(run_dir: Path) -> list[dict[str, Any]]:
 
     commits = Counter()
     dup_acks = stale_acks = 0
-    reassign_dispatches: set[tuple[str, str]] = set()
+    reassign_dispatches = 0
+    frag_reassign_seen: set[tuple[str, str, str]] = set()
     for r in parse_log(srv_log):
         if r.get("dir") == "TX" and r.get("type") == "ACK_RESULT":
             note = r.get("note", "")
@@ -76,7 +95,14 @@ def verify_run(run_dir: Path) -> list[dict[str, Any]]:
         elif r.get("dir") == "TX" and r.get("type") == "TASK_DISPATCH":
             try:
                 if int(r.get("attempt", "0")) >= 2:
-                    reassign_dispatches.add((r["task_id"], r["attempt"]))
+                    flags_val = int(r.get("flags", "0x0"), 16)
+                    if flags_val & 0x20:  # Flag.FRAG_MORE: deduplicate fragments of one logical dispatch
+                        frag_key = (r.get("task_id", ""), r.get("attempt", ""), r.get("fence", ""))
+                        if frag_key not in frag_reassign_seen:
+                            frag_reassign_seen.add(frag_key)
+                            reassign_dispatches += 1
+                    else:
+                        reassign_dispatches += 1
             except ValueError:
                 pass
 
@@ -89,7 +115,25 @@ def verify_run(run_dir: Path) -> list[dict[str, Any]]:
     check("stale fences (STALE_FENCE_REJECTED) == stale_results_fenced",
           stale_acks, int(srv.get("stale_results_fenced", -1)), res)
     check("reassign dispatches (task,attempt>=2) == reassigned_task_count",
-          len(reassign_dispatches), int(srv.get("reassigned_task_count", -1)), res)
+          reassign_dispatches, int(srv.get("reassigned_task_count", -1)), res)
+
+    summary_csv = run_dir / "run_summary.csv"
+    if summary_csv.exists():
+        with open(summary_csv, newline="", encoding="utf-8") as fh:
+            srows = list(csv.DictReader(fh))
+        if srows:
+            srow = srows[-1]
+            for col in ("committed_tasks", "total_tasks", "reassigned_task_count",
+                        "duplicate_results_dropped", "stale_results_fenced"):
+                check(f"run_summary.csv {col} == server_summary.json",
+                      int(float(srow.get(col, -1))), int(srv.get(col, -2)), res)
+            check("run_summary.csv total_completion_time_ms == server_summary.json",
+                  round(float(srow.get("total_completion_time_ms", -1.0)), 3),
+                  round(float(srv.get("total_completion_time_ms", -2.0)), 3), res)
+        else:
+            res.append({"check": "run_summary.csv non-empty", "log_value": 0, "reported_value": 1, "ok": 0})
+    else:
+        res.append({"check": "run_summary.csv present", "log_value": "missing", "reported_value": "present", "ok": 0})
 
     if tasks_csv.exists():
         with open(tasks_csv, newline="", encoding="utf-8") as fh:
@@ -112,11 +156,14 @@ def verify_run(run_dir: Path) -> list[dict[str, Any]]:
         wsum = run_dir / f"worker_{m.group(1)}_summary.json" if m else None
         if not (wsum and wsum.exists()):
             continue  # SIGKILLed worker (crash scenario) legitimately has no summary
-        retx = sum(1 for r in parse_log(wlog)
-                   if r.get("dir") == "TX" and r.get("type") == "TASK_RESULT" and r.get("note", "").startswith("TASK_RESULT_RETX_"))
+        retx_events = {
+            (r.get("task_id", ""), r.get("attempt", ""), r.get("fence", ""), r.get("note", ""))
+            for r in parse_log(wlog)
+            if r.get("dir") == "TX" and r.get("type") == "TASK_RESULT" and r.get("note", "").startswith("TASK_RESULT_RETX_")
+        }
         w = json.loads(wsum.read_text(encoding="utf-8"))
-        check(f"worker {m.group(1)}: TASK_RESULT_RETX rows == result_retransmissions",
-              retx, int(w.get("result_retransmissions", -1)), res)
+        check(f"worker {m.group(1)}: TASK_RESULT_RETX events == result_retransmissions",
+              len(retx_events), int(w.get("result_retransmissions", -1)), res)
         if "worker_idle_time_ms" not in w:
             res.append({"check": f"worker {m.group(1)}: worker_idle_time_ms present",
                         "log_value": "missing", "reported_value": "present", "ok": 0})
@@ -131,9 +178,10 @@ def main() -> int:
     root = Path(__file__).resolve().parents[2]
     ap.add_argument("--results", type=Path, default=root / "results")
     ap.add_argument("--ignore-pcap", action="store_true", help="do not fail runs that have no capture.pcap")
+    ap.add_argument("--all-dirs", action="store_true", help="verify every run directory instead of newest per (scenario, seed)")
     args = ap.parse_args()
 
-    dirs = sorted(d for d in args.results.iterdir() if d.is_dir() and RUN_DIR_RE.match(d.name)) if args.results.is_dir() else []
+    dirs = select_run_dirs(args.results, all_dirs=args.all_dirs)
     if not dirs:
         print("No run directories found.", file=sys.stderr)
         return 1

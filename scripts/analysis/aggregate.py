@@ -53,7 +53,7 @@ EXTRA = (
 ALL_METRICS = MANDATORY + EXTRA
 
 RUN_COLUMNS = (
-    "run_id", "scenario", "seed", "loss_pct", "committed_tasks", "total_tasks", "server_exit_code",
+    "run_id", "scenario", "seed", "loss_pct", "committed_tasks", "total_tasks", "complete", "server_exit_code",
     *ALL_METRICS, "workers_with_summary", "workers_stopped_by_runner", "has_pcap",
 )
 
@@ -111,13 +111,16 @@ def load_run(run_dir: Path, scenario: str, seed: int) -> Optional[dict[str, Any]
             retx.append(float(w.get("result_retransmissions", 0)))
 
     meta = _read_meta(run_dir / "meta.txt")
+    committed_tasks = int(pick("committed_tasks") or 0)
+    total_tasks = int(pick("total_tasks") or 0)
     out: dict[str, Any] = {
         "run_id": run_dir.name,
         "scenario": scenario,
         "seed": seed,
         "loss_pct": LOSS_PCT.get(scenario, ""),
-        "committed_tasks": int(pick("committed_tasks") or 0),
-        "total_tasks": int(pick("total_tasks") or 0),
+        "committed_tasks": committed_tasks,
+        "total_tasks": total_tasks,
+        "complete": int(total_tasks > 0 and committed_tasks == total_tasks),
         "server_exit_code": meta.get("server_exit_code", ""),
         "workers_with_summary": len(idle),
         "workers_stopped_by_runner": meta.get("workers_stopped_by_runner", ""),
@@ -161,9 +164,10 @@ def _fmt(x: Optional[float]) -> Any:
 
 def scenario_stats(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
-    scenarios = sorted({r["scenario"] for r in runs}, key=lambda s: (LOSS_PCT.get(s, 99), s))
+    complete_runs = [r for r in runs if r.get("complete", 1)]
+    scenarios = sorted({r["scenario"] for r in complete_runs}, key=lambda s: (LOSS_PCT.get(s, 99), s))
     for sc in scenarios:
-        group = [r for r in runs if r["scenario"] == sc]
+        group = [r for r in complete_runs if r["scenario"] == sc]
         for metric in ALL_METRICS:
             vals = [float(r[metric]) for r in group if _num(r.get(metric)) is not None]
             if not vals:
@@ -220,10 +224,11 @@ def main() -> int:
     problems = 0
     counts: dict[str, int] = {}
     for r in runs:
-        counts[r["scenario"]] = counts.get(r["scenario"], 0) + 1
-        if r["committed_tasks"] != r["total_tasks"]:
-            print(f"[WARN] {r['run_id']}: committed {r['committed_tasks']}/{r['total_tasks']}", file=sys.stderr)
+        if r["committed_tasks"] != r["total_tasks"] or r["total_tasks"] <= 0:
+            print(f"[WARN] {r['run_id']}: committed {r['committed_tasks']}/{r['total_tasks']} (excluded from scenario_stats.csv)", file=sys.stderr)
             problems += 1
+        else:
+            counts[r["scenario"]] = counts.get(r["scenario"], 0) + 1
     for sc, n in counts.items():
         if n < args.min_repeats:
             print(f"[WARN] scenario {sc}: only {n} runs (< {args.min_repeats})", file=sys.stderr)
