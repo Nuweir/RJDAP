@@ -823,6 +823,152 @@ class TestPhase2Reliability(unittest.TestCase):
             worker.close()
             real_sock.close()
 
+    def test_timed_out_task_requeued_at_front_of_pending_queue(self) -> None:
+        hub = CommandHubServer(
+            host="127.0.0.1",
+            port=0,
+            total_tasks=20,
+            min_workers=2,
+            timeout_ms=50,
+            worker_dead_ms=5000,
+            shutdown_linger_ms=0,
+        )
+        try:
+            addr1 = ("127.0.0.1", 58001)
+            addr2 = ("127.0.0.1", 58002)
+            hub.handle_datagram(self._join_pkt(1, addr1[1]), addr1)
+            hub.handle_datagram(self._join_pkt(2, addr2[1]), addr2)
+
+            self.assertEqual(hub.workers[1].active_task_id, 1)
+            self.assertEqual(hub.workers[2].active_task_id, 2)
+            self.assertEqual(list(hub.pending_queue), list(range(3, 21)))
+
+            now = time.perf_counter()
+            hub.tasks[1].dispatched_at = now - 0.10
+            hub.tasks[2].dispatched_at = now
+            hub.workers[1].last_seen = now
+            hub.workers[2].last_seen = now
+
+            hub._check_timeouts(now=now)
+
+            # Worker 1 skips its own timed-out task 1 and picks up task 3;
+            # task 1 stays at the very front of pending_queue ahead of 4..20.
+            self.assertEqual(hub.workers[1].active_task_id, 3)
+            self.assertEqual(hub.pending_queue[0], 1)
+            self.assertEqual(list(hub.pending_queue), [1] + list(range(4, 21)))
+
+            # As soon as worker 2 finishes task 2, it immediately receives timed-out task 1.
+            t2 = hub.tasks[2]
+            res2 = execute_task_computation(2, t2.dispatch_payload)
+            hub.handle_datagram(
+                RJDAPPacket(
+                    msg_type=MessageType.TASK_RESULT,
+                    flags=Flag.NONE,
+                    worker_id=2,
+                    task_id=2,
+                    attempt_num=t2.attempt_num,
+                    fence_token=t2.fence_token,
+                    payload=res2.pack(),
+                ).to_bytes(),
+                addr2,
+            )
+
+            self.assertEqual(hub.workers[2].active_task_id, 1)
+            self.assertEqual(hub.tasks[1].attempt_num, 2)
+            self.assertEqual(hub.tasks[1].fence_token, 2)
+            self.assertEqual(hub.pending_queue[0], 4)
+        finally:
+            hub.close()
+
+    def test_dead_worker_eviction_requeues_tasks_at_front_in_oldest_first_order(self) -> None:
+        hub = CommandHubServer(
+            host="127.0.0.1",
+            port=0,
+            total_tasks=20,
+            min_workers=3,
+            timeout_ms=500,
+            worker_dead_ms=100,
+            shutdown_linger_ms=0,
+        )
+        try:
+            addrs = {wid: ("127.0.0.1", 58100 + wid) for wid in (1, 2, 3)}
+            for wid, addr in addrs.items():
+                hub.handle_datagram(self._join_pkt(wid, addr[1]), addr)
+
+            self.assertEqual(hub.workers[1].active_task_id, 1)
+            self.assertEqual(hub.workers[2].active_task_id, 2)
+            self.assertEqual(hub.workers[3].active_task_id, 3)
+
+            now = time.perf_counter()
+            # Make task 2 older than task 1 to verify oldest-first priority ordering.
+            hub.tasks[2].first_dispatched_at = now - 5.0
+            hub.tasks[1].first_dispatched_at = now - 2.0
+            hub.workers[1].last_seen = now - 0.25
+            hub.workers[2].last_seen = now - 0.25
+            hub.workers[3].last_seen = now
+
+            reclaimed = hub._evict_dead_workers(now=now)
+            self.assertEqual(reclaimed, 2)
+            self.assertEqual(hub.workers[1].state, WorkerState.DEAD)
+            self.assertEqual(hub.workers[2].state, WorkerState.DEAD)
+            self.assertEqual(list(hub.pending_queue)[:4], [2, 1, 4, 5])
+
+            # When healthy worker 3 completes task 3, it immediately receives oldest reclaimed task 2.
+            t3 = hub.tasks[3]
+            res3 = execute_task_computation(3, t3.dispatch_payload)
+            hub.handle_datagram(
+                RJDAPPacket(
+                    msg_type=MessageType.TASK_RESULT,
+                    flags=Flag.NONE,
+                    worker_id=3,
+                    task_id=3,
+                    attempt_num=t3.attempt_num,
+                    fence_token=t3.fence_token,
+                    payload=res3.pack(),
+                ).to_bytes(),
+                addrs[3],
+            )
+            self.assertEqual(hub.workers[3].active_task_id, 2)
+            self.assertEqual(hub.pending_queue[0], 1)
+        finally:
+            hub.close()
+
+    def test_multiple_timed_out_tasks_preserve_oldest_first_order_at_front(self) -> None:
+        hub = CommandHubServer(
+            host="127.0.0.1",
+            port=0,
+            total_tasks=10,
+            min_workers=2,
+            timeout_ms=50,
+            worker_dead_ms=5000,
+            shutdown_linger_ms=0,
+        )
+        try:
+            addr1 = ("127.0.0.1", 58201)
+            addr2 = ("127.0.0.1", 58202)
+            hub.handle_datagram(self._join_pkt(1, addr1[1]), addr1)
+            hub.handle_datagram(self._join_pkt(2, addr2[1]), addr2)
+
+            now = time.perf_counter()
+            hub.tasks[1].first_dispatched_at = now - 1.0
+            hub.tasks[2].first_dispatched_at = now - 3.0
+            hub.tasks[1].dispatched_at = now - 0.10
+            hub.tasks[2].dispatched_at = now - 0.10
+            hub.workers[1].last_seen = now
+            hub.workers[2].last_seen = now
+
+            # Pause scheduling by marking both workers dead only after verifying timeout ordering
+            # via direct _requeue_front behavior in _check_timeouts when both workers time out.
+            hub._check_timeouts(now=now)
+
+            # Both workers are alive and idle after timeout, so worker 1 gets task 2 (oldest,
+            # not timed out by worker 1) and worker 2 gets task 1 (not timed out by worker 2).
+            self.assertEqual(hub.workers[1].active_task_id, 2)
+            self.assertEqual(hub.workers[2].active_task_id, 1)
+            self.assertEqual(list(hub.pending_queue), list(range(3, 11)))
+        finally:
+            hub.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -261,7 +261,30 @@ class CommandHubServer:
         check_now = time.perf_counter() if now is None else now
         return (check_now - session.last_seen) >= self.worker_dead_sec
 
-    def _release_worker_task(self, session: WorkerSession, record_timeout: bool = True) -> bool:
+    def _requeue_front(self, task_ids: list[int]) -> None:
+        """Re-queue timed-out or reclaimed tasks at the front of pending_queue, oldest first."""
+        if not task_ids:
+            return
+        ordered = sorted(
+            task_ids,
+            key=lambda tid: (
+                self.tasks[tid].first_dispatched_at
+                if self.tasks[tid].first_dispatched_at is not None
+                else float("inf"),
+                tid,
+            ),
+        )
+        for tid in reversed(ordered):
+            self.pending_queue.appendleft(tid)
+
+    def _release_worker_task(
+        self,
+        session: WorkerSession,
+        record_timeout: bool = True,
+        *,
+        enqueue: bool = True,
+        front: bool = True,
+    ) -> bool:
         active_tid = session.active_task_id
         if active_tid is None:
             return False
@@ -274,19 +297,26 @@ class CommandHubServer:
             session.consecutive_timeouts += 1
         task.state = TaskState.QUEUED
         task.assigned_worker = None
-        self.pending_queue.append(active_tid)
+        if enqueue:
+            if front:
+                self.pending_queue.appendleft(active_tid)
+            else:
+                self.pending_queue.append(active_tid)
         return True
 
     def _evict_dead_workers(self, now: Optional[float] = None) -> int:
         check_now = time.perf_counter() if now is None else now
-        reclaimed_tasks = 0
+        reclaimed_tids: list[int] = []
         for session in self.workers.values():
             if session.state == WorkerState.ALIVE and (check_now - session.last_seen) >= self.worker_dead_sec:
                 session.state = WorkerState.DEAD
                 self.dead_worker_evictions += 1
-                if self._release_worker_task(session, record_timeout=True):
-                    reclaimed_tasks += 1
-        return reclaimed_tasks
+                active_tid = session.active_task_id
+                if self._release_worker_task(session, record_timeout=True, enqueue=False):
+                    assert active_tid is not None
+                    reclaimed_tids.append(active_tid)
+        self._requeue_front(reclaimed_tids)
+        return len(reclaimed_tids)
 
     def _mark_worker_alive(self, session: WorkerSession, addr: tuple[str, int], now: float) -> None:
         session.address = addr
@@ -785,16 +815,25 @@ class CommandHubServer:
             if task.state == TaskState.IN_FLIGHT and (check_now - task.dispatched_at) >= timeout_threshold:
                 timed_out_tasks.append(task_id)
 
+        requeued_tids: list[int] = []
         for task_id in timed_out_tasks:
             task = self.tasks[task_id]
             prev_worker_id = task.assigned_worker
+            released = False
             if prev_worker_id is not None and prev_worker_id in self.workers:
-                self._release_worker_task(self.workers[prev_worker_id], record_timeout=True)
-            else:
+                released = self._release_worker_task(
+                    self.workers[prev_worker_id],
+                    record_timeout=True,
+                    enqueue=False,
+                )
+            if not released and task.state == TaskState.IN_FLIGHT:
                 task.last_timed_out_worker = prev_worker_id
                 task.state = TaskState.QUEUED
                 task.assigned_worker = None
-                self.pending_queue.append(task_id)
+                released = True
+            if released:
+                requeued_tids.append(task_id)
+        self._requeue_front(requeued_tids)
 
         if reclaimed_from_dead or timed_out_tasks:
             if timed_out_tasks and not self.committed_ledger:
