@@ -39,6 +39,7 @@ cleanup() {
   sudo ip netns pids "$NS" 2>/dev/null | xargs -r sudo kill -9 2>/dev/null
   sudo ip netns exec "$NS" tc qdisc del dev "$HUB_IF" root 2>/dev/null
   bash "$ROOT/scripts/netem/topology.sh" down >/dev/null 2>&1
+  [ -t 0 ] && stty sane 2>/dev/null
 }
 trap cleanup EXIT
 trap 'echo "interrupted"; exit 130' INT TERM
@@ -60,11 +61,12 @@ start_capture() {
   [ "$CAPTURE" = "1" ] || return 0
   sudo tcpdump -i "$HOST_IF" -nn -U -s 0 -Z "$ME" -w "$PCAP" "udp port $PORT" \
     > "$OUT/tcpdump.stderr" 2>&1 &
-  for _ in $(seq 1 30); do
+  for _ in $(seq 1 150); do                      # wait up to 15 s instead of 3 s
     grep -q "listening on" "$OUT/tcpdump.stderr" 2>/dev/null && return 0
+    [ -s "$PCAP" ] && return 0                   # the pcap file already exists: tcpdump is running
     sleep 0.1
   done
-  echo "tcpdump did not start:"; cat "$OUT/tcpdump.stderr"; exit 1
+  echo "tcpdump did not start within 15 s:"; cat "$OUT/tcpdump.stderr"; pgrep -af tcpdump || true; exit 1
 }
 
 stop_capture() {
