@@ -1,0 +1,1 @@
+qdisc netem 800a: root refcnt 17 limit 1000 delay 150ms seed 8991727416802870054

@@ -1,0 +1,626 @@
+run_id,check,log_value,reported_value,ok
+baseline_seed2026_20261206_182700,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+baseline_seed2026_20261206_182700,every task committed exactly once (max commits per task),1,1,1
+baseline_seed2026_20261206_182700,committed_tasks == total_tasks (100% completion),1000,1000,1
+baseline_seed2026_20261206_182700,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,0,0,1
+baseline_seed2026_20261206_182700,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+baseline_seed2026_20261206_182700,"reassign dispatches (task,attempt>=2) == reassigned_task_count",0,0,1
+baseline_seed2026_20261206_182700,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+baseline_seed2026_20261206_182700,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+baseline_seed2026_20261206_182700,run_summary.csv reassigned_task_count == server_summary.json,0,0,1
+baseline_seed2026_20261206_182700,run_summary.csv duplicate_results_dropped == server_summary.json,0,0,1
+baseline_seed2026_20261206_182700,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+baseline_seed2026_20261206_182700,run_summary.csv total_completion_time_ms == server_summary.json,166.441,166.441,1
+baseline_seed2026_20261206_182700,tasks.csv rows == committed_tasks,1000,1000,1
+baseline_seed2026_20261206_182700,tasks.csv task_ids unique,1000,1000,1
+baseline_seed2026_20261206_182700,tasks.csv task_ids == committed task_ids in log,1,1,1
+baseline_seed2026_20261206_182700,tasks.csv was_reassigned tasks <= reassigned_task_count,0,0,1
+baseline_seed2026_20261206_182700,worker 1: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+baseline_seed2026_20261206_182700,worker 2: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+baseline_seed2026_20261206_182700,worker 3: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+baseline_seed2026_20261206_182700,worker 4: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+baseline_seed2026_20261206_182700,pcap present (capture.pcap),1,1,1
+baseline_seed2027_20261206_182703,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+baseline_seed2027_20261206_182703,every task committed exactly once (max commits per task),1,1,1
+baseline_seed2027_20261206_182703,committed_tasks == total_tasks (100% completion),1000,1000,1
+baseline_seed2027_20261206_182703,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,0,0,1
+baseline_seed2027_20261206_182703,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+baseline_seed2027_20261206_182703,"reassign dispatches (task,attempt>=2) == reassigned_task_count",0,0,1
+baseline_seed2027_20261206_182703,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+baseline_seed2027_20261206_182703,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+baseline_seed2027_20261206_182703,run_summary.csv reassigned_task_count == server_summary.json,0,0,1
+baseline_seed2027_20261206_182703,run_summary.csv duplicate_results_dropped == server_summary.json,0,0,1
+baseline_seed2027_20261206_182703,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+baseline_seed2027_20261206_182703,run_summary.csv total_completion_time_ms == server_summary.json,155.116,155.116,1
+baseline_seed2027_20261206_182703,tasks.csv rows == committed_tasks,1000,1000,1
+baseline_seed2027_20261206_182703,tasks.csv task_ids unique,1000,1000,1
+baseline_seed2027_20261206_182703,tasks.csv task_ids == committed task_ids in log,1,1,1
+baseline_seed2027_20261206_182703,tasks.csv was_reassigned tasks <= reassigned_task_count,0,0,1
+baseline_seed2027_20261206_182703,worker 1: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+baseline_seed2027_20261206_182703,worker 2: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+baseline_seed2027_20261206_182703,worker 3: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+baseline_seed2027_20261206_182703,worker 4: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+baseline_seed2027_20261206_182703,pcap present (capture.pcap),1,1,1
+baseline_seed2028_20261206_182707,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+baseline_seed2028_20261206_182707,every task committed exactly once (max commits per task),1,1,1
+baseline_seed2028_20261206_182707,committed_tasks == total_tasks (100% completion),1000,1000,1
+baseline_seed2028_20261206_182707,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,0,0,1
+baseline_seed2028_20261206_182707,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+baseline_seed2028_20261206_182707,"reassign dispatches (task,attempt>=2) == reassigned_task_count",0,0,1
+baseline_seed2028_20261206_182707,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+baseline_seed2028_20261206_182707,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+baseline_seed2028_20261206_182707,run_summary.csv reassigned_task_count == server_summary.json,0,0,1
+baseline_seed2028_20261206_182707,run_summary.csv duplicate_results_dropped == server_summary.json,0,0,1
+baseline_seed2028_20261206_182707,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+baseline_seed2028_20261206_182707,run_summary.csv total_completion_time_ms == server_summary.json,151.651,151.651,1
+baseline_seed2028_20261206_182707,tasks.csv rows == committed_tasks,1000,1000,1
+baseline_seed2028_20261206_182707,tasks.csv task_ids unique,1000,1000,1
+baseline_seed2028_20261206_182707,tasks.csv task_ids == committed task_ids in log,1,1,1
+baseline_seed2028_20261206_182707,tasks.csv was_reassigned tasks <= reassigned_task_count,0,0,1
+baseline_seed2028_20261206_182707,worker 1: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+baseline_seed2028_20261206_182707,worker 2: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+baseline_seed2028_20261206_182707,worker 3: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+baseline_seed2028_20261206_182707,worker 4: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+baseline_seed2028_20261206_182707,pcap present (capture.pcap),1,1,1
+baseline_seed2029_20261206_182710,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+baseline_seed2029_20261206_182710,every task committed exactly once (max commits per task),1,1,1
+baseline_seed2029_20261206_182710,committed_tasks == total_tasks (100% completion),1000,1000,1
+baseline_seed2029_20261206_182710,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,0,0,1
+baseline_seed2029_20261206_182710,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+baseline_seed2029_20261206_182710,"reassign dispatches (task,attempt>=2) == reassigned_task_count",0,0,1
+baseline_seed2029_20261206_182710,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+baseline_seed2029_20261206_182710,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+baseline_seed2029_20261206_182710,run_summary.csv reassigned_task_count == server_summary.json,0,0,1
+baseline_seed2029_20261206_182710,run_summary.csv duplicate_results_dropped == server_summary.json,0,0,1
+baseline_seed2029_20261206_182710,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+baseline_seed2029_20261206_182710,run_summary.csv total_completion_time_ms == server_summary.json,148.627,148.627,1
+baseline_seed2029_20261206_182710,tasks.csv rows == committed_tasks,1000,1000,1
+baseline_seed2029_20261206_182710,tasks.csv task_ids unique,1000,1000,1
+baseline_seed2029_20261206_182710,tasks.csv task_ids == committed task_ids in log,1,1,1
+baseline_seed2029_20261206_182710,tasks.csv was_reassigned tasks <= reassigned_task_count,0,0,1
+baseline_seed2029_20261206_182710,worker 1: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+baseline_seed2029_20261206_182710,worker 2: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+baseline_seed2029_20261206_182710,worker 3: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+baseline_seed2029_20261206_182710,worker 4: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+baseline_seed2029_20261206_182710,pcap present (capture.pcap),1,1,1
+baseline_seed2030_20261206_182714,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+baseline_seed2030_20261206_182714,every task committed exactly once (max commits per task),1,1,1
+baseline_seed2030_20261206_182714,committed_tasks == total_tasks (100% completion),1000,1000,1
+baseline_seed2030_20261206_182714,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,0,0,1
+baseline_seed2030_20261206_182714,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+baseline_seed2030_20261206_182714,"reassign dispatches (task,attempt>=2) == reassigned_task_count",0,0,1
+baseline_seed2030_20261206_182714,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+baseline_seed2030_20261206_182714,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+baseline_seed2030_20261206_182714,run_summary.csv reassigned_task_count == server_summary.json,0,0,1
+baseline_seed2030_20261206_182714,run_summary.csv duplicate_results_dropped == server_summary.json,0,0,1
+baseline_seed2030_20261206_182714,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+baseline_seed2030_20261206_182714,run_summary.csv total_completion_time_ms == server_summary.json,154.666,154.666,1
+baseline_seed2030_20261206_182714,tasks.csv rows == committed_tasks,1000,1000,1
+baseline_seed2030_20261206_182714,tasks.csv task_ids unique,1000,1000,1
+baseline_seed2030_20261206_182714,tasks.csv task_ids == committed task_ids in log,1,1,1
+baseline_seed2030_20261206_182714,tasks.csv was_reassigned tasks <= reassigned_task_count,0,0,1
+baseline_seed2030_20261206_182714,worker 1: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+baseline_seed2030_20261206_182714,worker 2: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+baseline_seed2030_20261206_182714,worker 3: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+baseline_seed2030_20261206_182714,worker 4: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+baseline_seed2030_20261206_182714,pcap present (capture.pcap),1,1,1
+crash_seed2026_20261206_182717,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+crash_seed2026_20261206_182717,every task committed exactly once (max commits per task),1,1,1
+crash_seed2026_20261206_182717,committed_tasks == total_tasks (100% completion),1000,1000,1
+crash_seed2026_20261206_182717,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,0,0,1
+crash_seed2026_20261206_182717,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+crash_seed2026_20261206_182717,"reassign dispatches (task,attempt>=2) == reassigned_task_count",1,1,1
+crash_seed2026_20261206_182717,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+crash_seed2026_20261206_182717,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+crash_seed2026_20261206_182717,run_summary.csv reassigned_task_count == server_summary.json,1,1,1
+crash_seed2026_20261206_182717,run_summary.csv duplicate_results_dropped == server_summary.json,0,0,1
+crash_seed2026_20261206_182717,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+crash_seed2026_20261206_182717,run_summary.csv total_completion_time_ms == server_summary.json,240.156,240.156,1
+crash_seed2026_20261206_182717,tasks.csv rows == committed_tasks,1000,1000,1
+crash_seed2026_20261206_182717,tasks.csv task_ids unique,1000,1000,1
+crash_seed2026_20261206_182717,tasks.csv task_ids == committed task_ids in log,1,1,1
+crash_seed2026_20261206_182717,tasks.csv was_reassigned tasks <= reassigned_task_count,1,1,1
+crash_seed2026_20261206_182717,worker 2: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+crash_seed2026_20261206_182717,worker 3: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+crash_seed2026_20261206_182717,worker 4: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+crash_seed2026_20261206_182717,pcap present (capture.pcap),1,1,1
+crash_seed2027_20261206_182721,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+crash_seed2027_20261206_182721,every task committed exactly once (max commits per task),1,1,1
+crash_seed2027_20261206_182721,committed_tasks == total_tasks (100% completion),1000,1000,1
+crash_seed2027_20261206_182721,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,0,0,1
+crash_seed2027_20261206_182721,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+crash_seed2027_20261206_182721,"reassign dispatches (task,attempt>=2) == reassigned_task_count",1,1,1
+crash_seed2027_20261206_182721,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+crash_seed2027_20261206_182721,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+crash_seed2027_20261206_182721,run_summary.csv reassigned_task_count == server_summary.json,1,1,1
+crash_seed2027_20261206_182721,run_summary.csv duplicate_results_dropped == server_summary.json,0,0,1
+crash_seed2027_20261206_182721,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+crash_seed2027_20261206_182721,run_summary.csv total_completion_time_ms == server_summary.json,239.985,239.985,1
+crash_seed2027_20261206_182721,tasks.csv rows == committed_tasks,1000,1000,1
+crash_seed2027_20261206_182721,tasks.csv task_ids unique,1000,1000,1
+crash_seed2027_20261206_182721,tasks.csv task_ids == committed task_ids in log,1,1,1
+crash_seed2027_20261206_182721,tasks.csv was_reassigned tasks <= reassigned_task_count,1,1,1
+crash_seed2027_20261206_182721,worker 2: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+crash_seed2027_20261206_182721,worker 3: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+crash_seed2027_20261206_182721,worker 4: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+crash_seed2027_20261206_182721,pcap present (capture.pcap),1,1,1
+crash_seed2028_20261206_182724,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+crash_seed2028_20261206_182724,every task committed exactly once (max commits per task),1,1,1
+crash_seed2028_20261206_182724,committed_tasks == total_tasks (100% completion),1000,1000,1
+crash_seed2028_20261206_182724,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,0,0,1
+crash_seed2028_20261206_182724,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+crash_seed2028_20261206_182724,"reassign dispatches (task,attempt>=2) == reassigned_task_count",1,1,1
+crash_seed2028_20261206_182724,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+crash_seed2028_20261206_182724,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+crash_seed2028_20261206_182724,run_summary.csv reassigned_task_count == server_summary.json,1,1,1
+crash_seed2028_20261206_182724,run_summary.csv duplicate_results_dropped == server_summary.json,0,0,1
+crash_seed2028_20261206_182724,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+crash_seed2028_20261206_182724,run_summary.csv total_completion_time_ms == server_summary.json,241.54,241.54,1
+crash_seed2028_20261206_182724,tasks.csv rows == committed_tasks,1000,1000,1
+crash_seed2028_20261206_182724,tasks.csv task_ids unique,1000,1000,1
+crash_seed2028_20261206_182724,tasks.csv task_ids == committed task_ids in log,1,1,1
+crash_seed2028_20261206_182724,tasks.csv was_reassigned tasks <= reassigned_task_count,1,1,1
+crash_seed2028_20261206_182724,worker 2: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+crash_seed2028_20261206_182724,worker 3: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+crash_seed2028_20261206_182724,worker 4: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+crash_seed2028_20261206_182724,pcap present (capture.pcap),1,1,1
+crash_seed2029_20261206_182728,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+crash_seed2029_20261206_182728,every task committed exactly once (max commits per task),1,1,1
+crash_seed2029_20261206_182728,committed_tasks == total_tasks (100% completion),1000,1000,1
+crash_seed2029_20261206_182728,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,0,0,1
+crash_seed2029_20261206_182728,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+crash_seed2029_20261206_182728,"reassign dispatches (task,attempt>=2) == reassigned_task_count",1,1,1
+crash_seed2029_20261206_182728,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+crash_seed2029_20261206_182728,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+crash_seed2029_20261206_182728,run_summary.csv reassigned_task_count == server_summary.json,1,1,1
+crash_seed2029_20261206_182728,run_summary.csv duplicate_results_dropped == server_summary.json,0,0,1
+crash_seed2029_20261206_182728,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+crash_seed2029_20261206_182728,run_summary.csv total_completion_time_ms == server_summary.json,243.701,243.701,1
+crash_seed2029_20261206_182728,tasks.csv rows == committed_tasks,1000,1000,1
+crash_seed2029_20261206_182728,tasks.csv task_ids unique,1000,1000,1
+crash_seed2029_20261206_182728,tasks.csv task_ids == committed task_ids in log,1,1,1
+crash_seed2029_20261206_182728,tasks.csv was_reassigned tasks <= reassigned_task_count,1,1,1
+crash_seed2029_20261206_182728,worker 2: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+crash_seed2029_20261206_182728,worker 3: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+crash_seed2029_20261206_182728,worker 4: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+crash_seed2029_20261206_182728,pcap present (capture.pcap),1,1,1
+crash_seed2030_20261206_182731,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+crash_seed2030_20261206_182731,every task committed exactly once (max commits per task),1,1,1
+crash_seed2030_20261206_182731,committed_tasks == total_tasks (100% completion),1000,1000,1
+crash_seed2030_20261206_182731,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,0,0,1
+crash_seed2030_20261206_182731,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+crash_seed2030_20261206_182731,"reassign dispatches (task,attempt>=2) == reassigned_task_count",1,1,1
+crash_seed2030_20261206_182731,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+crash_seed2030_20261206_182731,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+crash_seed2030_20261206_182731,run_summary.csv reassigned_task_count == server_summary.json,1,1,1
+crash_seed2030_20261206_182731,run_summary.csv duplicate_results_dropped == server_summary.json,0,0,1
+crash_seed2030_20261206_182731,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+crash_seed2030_20261206_182731,run_summary.csv total_completion_time_ms == server_summary.json,246.713,246.713,1
+crash_seed2030_20261206_182731,tasks.csv rows == committed_tasks,1000,1000,1
+crash_seed2030_20261206_182731,tasks.csv task_ids unique,1000,1000,1
+crash_seed2030_20261206_182731,tasks.csv task_ids == committed task_ids in log,1,1,1
+crash_seed2030_20261206_182731,tasks.csv was_reassigned tasks <= reassigned_task_count,1,1,1
+crash_seed2030_20261206_182731,worker 2: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+crash_seed2030_20261206_182731,worker 3: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+crash_seed2030_20261206_182731,worker 4: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+crash_seed2030_20261206_182731,pcap present (capture.pcap),1,1,1
+delay_seed2026_20261206_182821,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+delay_seed2026_20261206_182821,every task committed exactly once (max commits per task),1,1,1
+delay_seed2026_20261206_182821,committed_tasks == total_tasks (100% completion),1000,1000,1
+delay_seed2026_20261206_182821,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,1000,1000,1
+delay_seed2026_20261206_182821,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+delay_seed2026_20261206_182821,"reassign dispatches (task,attempt>=2) == reassigned_task_count",0,0,1
+delay_seed2026_20261206_182821,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+delay_seed2026_20261206_182821,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+delay_seed2026_20261206_182821,run_summary.csv reassigned_task_count == server_summary.json,0,0,1
+delay_seed2026_20261206_182821,run_summary.csv duplicate_results_dropped == server_summary.json,1000,1000,1
+delay_seed2026_20261206_182821,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+delay_seed2026_20261206_182821,run_summary.csv total_completion_time_ms == server_summary.json,37828.449,37828.449,1
+delay_seed2026_20261206_182821,tasks.csv rows == committed_tasks,1000,1000,1
+delay_seed2026_20261206_182821,tasks.csv task_ids unique,1000,1000,1
+delay_seed2026_20261206_182821,tasks.csv task_ids == committed task_ids in log,1,1,1
+delay_seed2026_20261206_182821,tasks.csv was_reassigned tasks <= reassigned_task_count,0,0,1
+delay_seed2026_20261206_182821,worker 1: TASK_RESULT_RETX events == result_retransmissions,250,250,1
+delay_seed2026_20261206_182821,worker 2: TASK_RESULT_RETX events == result_retransmissions,250,250,1
+delay_seed2026_20261206_182821,worker 3: TASK_RESULT_RETX events == result_retransmissions,250,250,1
+delay_seed2026_20261206_182821,worker 4: TASK_RESULT_RETX events == result_retransmissions,250,250,1
+delay_seed2026_20261206_182821,pcap present (capture.pcap),1,1,1
+delay_seed2027_20261206_182902,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+delay_seed2027_20261206_182902,every task committed exactly once (max commits per task),1,1,1
+delay_seed2027_20261206_182902,committed_tasks == total_tasks (100% completion),1000,1000,1
+delay_seed2027_20261206_182902,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,1000,1000,1
+delay_seed2027_20261206_182902,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+delay_seed2027_20261206_182902,"reassign dispatches (task,attempt>=2) == reassigned_task_count",0,0,1
+delay_seed2027_20261206_182902,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+delay_seed2027_20261206_182902,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+delay_seed2027_20261206_182902,run_summary.csv reassigned_task_count == server_summary.json,0,0,1
+delay_seed2027_20261206_182902,run_summary.csv duplicate_results_dropped == server_summary.json,1000,1000,1
+delay_seed2027_20261206_182902,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+delay_seed2027_20261206_182902,run_summary.csv total_completion_time_ms == server_summary.json,37836.379,37836.379,1
+delay_seed2027_20261206_182902,tasks.csv rows == committed_tasks,1000,1000,1
+delay_seed2027_20261206_182902,tasks.csv task_ids unique,1000,1000,1
+delay_seed2027_20261206_182902,tasks.csv task_ids == committed task_ids in log,1,1,1
+delay_seed2027_20261206_182902,tasks.csv was_reassigned tasks <= reassigned_task_count,0,0,1
+delay_seed2027_20261206_182902,worker 1: TASK_RESULT_RETX events == result_retransmissions,250,250,1
+delay_seed2027_20261206_182902,worker 2: TASK_RESULT_RETX events == result_retransmissions,250,250,1
+delay_seed2027_20261206_182902,worker 3: TASK_RESULT_RETX events == result_retransmissions,250,250,1
+delay_seed2027_20261206_182902,worker 4: TASK_RESULT_RETX events == result_retransmissions,250,250,1
+delay_seed2027_20261206_182902,pcap present (capture.pcap),1,1,1
+delay_seed2028_20261206_182944,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+delay_seed2028_20261206_182944,every task committed exactly once (max commits per task),1,1,1
+delay_seed2028_20261206_182944,committed_tasks == total_tasks (100% completion),1000,1000,1
+delay_seed2028_20261206_182944,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,1000,1000,1
+delay_seed2028_20261206_182944,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+delay_seed2028_20261206_182944,"reassign dispatches (task,attempt>=2) == reassigned_task_count",0,0,1
+delay_seed2028_20261206_182944,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+delay_seed2028_20261206_182944,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+delay_seed2028_20261206_182944,run_summary.csv reassigned_task_count == server_summary.json,0,0,1
+delay_seed2028_20261206_182944,run_summary.csv duplicate_results_dropped == server_summary.json,1000,1000,1
+delay_seed2028_20261206_182944,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+delay_seed2028_20261206_182944,run_summary.csv total_completion_time_ms == server_summary.json,37840.577,37840.577,1
+delay_seed2028_20261206_182944,tasks.csv rows == committed_tasks,1000,1000,1
+delay_seed2028_20261206_182944,tasks.csv task_ids unique,1000,1000,1
+delay_seed2028_20261206_182944,tasks.csv task_ids == committed task_ids in log,1,1,1
+delay_seed2028_20261206_182944,tasks.csv was_reassigned tasks <= reassigned_task_count,0,0,1
+delay_seed2028_20261206_182944,worker 1: TASK_RESULT_RETX events == result_retransmissions,250,250,1
+delay_seed2028_20261206_182944,worker 2: TASK_RESULT_RETX events == result_retransmissions,250,250,1
+delay_seed2028_20261206_182944,worker 3: TASK_RESULT_RETX events == result_retransmissions,250,250,1
+delay_seed2028_20261206_182944,worker 4: TASK_RESULT_RETX events == result_retransmissions,250,250,1
+delay_seed2028_20261206_182944,pcap present (capture.pcap),1,1,1
+delay_seed2029_20261206_183025,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+delay_seed2029_20261206_183025,every task committed exactly once (max commits per task),1,1,1
+delay_seed2029_20261206_183025,committed_tasks == total_tasks (100% completion),1000,1000,1
+delay_seed2029_20261206_183025,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,1000,1000,1
+delay_seed2029_20261206_183025,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+delay_seed2029_20261206_183025,"reassign dispatches (task,attempt>=2) == reassigned_task_count",0,0,1
+delay_seed2029_20261206_183025,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+delay_seed2029_20261206_183025,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+delay_seed2029_20261206_183025,run_summary.csv reassigned_task_count == server_summary.json,0,0,1
+delay_seed2029_20261206_183025,run_summary.csv duplicate_results_dropped == server_summary.json,1000,1000,1
+delay_seed2029_20261206_183025,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+delay_seed2029_20261206_183025,run_summary.csv total_completion_time_ms == server_summary.json,37843.886,37843.886,1
+delay_seed2029_20261206_183025,tasks.csv rows == committed_tasks,1000,1000,1
+delay_seed2029_20261206_183025,tasks.csv task_ids unique,1000,1000,1
+delay_seed2029_20261206_183025,tasks.csv task_ids == committed task_ids in log,1,1,1
+delay_seed2029_20261206_183025,tasks.csv was_reassigned tasks <= reassigned_task_count,0,0,1
+delay_seed2029_20261206_183025,worker 1: TASK_RESULT_RETX events == result_retransmissions,250,250,1
+delay_seed2029_20261206_183025,worker 2: TASK_RESULT_RETX events == result_retransmissions,250,250,1
+delay_seed2029_20261206_183025,worker 3: TASK_RESULT_RETX events == result_retransmissions,250,250,1
+delay_seed2029_20261206_183025,worker 4: TASK_RESULT_RETX events == result_retransmissions,250,250,1
+delay_seed2029_20261206_183025,pcap present (capture.pcap),1,1,1
+delay_seed2030_20261206_183107,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+delay_seed2030_20261206_183107,every task committed exactly once (max commits per task),1,1,1
+delay_seed2030_20261206_183107,committed_tasks == total_tasks (100% completion),1000,1000,1
+delay_seed2030_20261206_183107,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,1000,1000,1
+delay_seed2030_20261206_183107,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+delay_seed2030_20261206_183107,"reassign dispatches (task,attempt>=2) == reassigned_task_count",0,0,1
+delay_seed2030_20261206_183107,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+delay_seed2030_20261206_183107,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+delay_seed2030_20261206_183107,run_summary.csv reassigned_task_count == server_summary.json,0,0,1
+delay_seed2030_20261206_183107,run_summary.csv duplicate_results_dropped == server_summary.json,1000,1000,1
+delay_seed2030_20261206_183107,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+delay_seed2030_20261206_183107,run_summary.csv total_completion_time_ms == server_summary.json,37839.843,37839.843,1
+delay_seed2030_20261206_183107,tasks.csv rows == committed_tasks,1000,1000,1
+delay_seed2030_20261206_183107,tasks.csv task_ids unique,1000,1000,1
+delay_seed2030_20261206_183107,tasks.csv task_ids == committed task_ids in log,1,1,1
+delay_seed2030_20261206_183107,tasks.csv was_reassigned tasks <= reassigned_task_count,0,0,1
+delay_seed2030_20261206_183107,worker 1: TASK_RESULT_RETX events == result_retransmissions,250,250,1
+delay_seed2030_20261206_183107,worker 2: TASK_RESULT_RETX events == result_retransmissions,250,250,1
+delay_seed2030_20261206_183107,worker 3: TASK_RESULT_RETX events == result_retransmissions,250,250,1
+delay_seed2030_20261206_183107,worker 4: TASK_RESULT_RETX events == result_retransmissions,250,250,1
+delay_seed2030_20261206_183107,pcap present (capture.pcap),1,1,1
+loss2_seed2026_20261206_183340,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+loss2_seed2026_20261206_183340,every task committed exactly once (max commits per task),1,1,1
+loss2_seed2026_20261206_183340,committed_tasks == total_tasks (100% completion),1000,1000,1
+loss2_seed2026_20261206_183340,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,24,24,1
+loss2_seed2026_20261206_183340,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+loss2_seed2026_20261206_183340,"reassign dispatches (task,attempt>=2) == reassigned_task_count",20,20,1
+loss2_seed2026_20261206_183340,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+loss2_seed2026_20261206_183340,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+loss2_seed2026_20261206_183340,run_summary.csv reassigned_task_count == server_summary.json,20,20,1
+loss2_seed2026_20261206_183340,run_summary.csv duplicate_results_dropped == server_summary.json,24,24,1
+loss2_seed2026_20261206_183340,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+loss2_seed2026_20261206_183340,run_summary.csv total_completion_time_ms == server_summary.json,1156.95,1156.95,1
+loss2_seed2026_20261206_183340,tasks.csv rows == committed_tasks,1000,1000,1
+loss2_seed2026_20261206_183340,tasks.csv task_ids unique,1000,1000,1
+loss2_seed2026_20261206_183340,tasks.csv task_ids == committed task_ids in log,1,1,1
+loss2_seed2026_20261206_183340,tasks.csv was_reassigned tasks <= reassigned_task_count,19,20,1
+loss2_seed2026_20261206_183340,worker 1: TASK_RESULT_RETX events == result_retransmissions,6,6,1
+loss2_seed2026_20261206_183340,worker 2: TASK_RESULT_RETX events == result_retransmissions,7,7,1
+loss2_seed2026_20261206_183340,worker 3: TASK_RESULT_RETX events == result_retransmissions,4,4,1
+loss2_seed2026_20261206_183340,worker 4: TASK_RESULT_RETX events == result_retransmissions,7,7,1
+loss2_seed2026_20261206_183340,pcap present (capture.pcap),1,1,1
+loss2_seed2027_20261206_183344,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+loss2_seed2027_20261206_183344,every task committed exactly once (max commits per task),1,1,1
+loss2_seed2027_20261206_183344,committed_tasks == total_tasks (100% completion),1000,1000,1
+loss2_seed2027_20261206_183344,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,25,25,1
+loss2_seed2027_20261206_183344,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+loss2_seed2027_20261206_183344,"reassign dispatches (task,attempt>=2) == reassigned_task_count",18,18,1
+loss2_seed2027_20261206_183344,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+loss2_seed2027_20261206_183344,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+loss2_seed2027_20261206_183344,run_summary.csv reassigned_task_count == server_summary.json,18,18,1
+loss2_seed2027_20261206_183344,run_summary.csv duplicate_results_dropped == server_summary.json,25,25,1
+loss2_seed2027_20261206_183344,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+loss2_seed2027_20261206_183344,run_summary.csv total_completion_time_ms == server_summary.json,1132.462,1132.462,1
+loss2_seed2027_20261206_183344,tasks.csv rows == committed_tasks,1000,1000,1
+loss2_seed2027_20261206_183344,tasks.csv task_ids unique,1000,1000,1
+loss2_seed2027_20261206_183344,tasks.csv task_ids == committed task_ids in log,1,1,1
+loss2_seed2027_20261206_183344,tasks.csv was_reassigned tasks <= reassigned_task_count,17,18,1
+loss2_seed2027_20261206_183344,worker 1: TASK_RESULT_RETX events == result_retransmissions,10,10,1
+loss2_seed2027_20261206_183344,worker 2: TASK_RESULT_RETX events == result_retransmissions,2,2,1
+loss2_seed2027_20261206_183344,worker 3: TASK_RESULT_RETX events == result_retransmissions,7,7,1
+loss2_seed2027_20261206_183344,worker 4: TASK_RESULT_RETX events == result_retransmissions,6,6,1
+loss2_seed2027_20261206_183344,pcap present (capture.pcap),1,1,1
+loss2_seed2028_20261206_183349,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+loss2_seed2028_20261206_183349,every task committed exactly once (max commits per task),1,1,1
+loss2_seed2028_20261206_183349,committed_tasks == total_tasks (100% completion),1000,1000,1
+loss2_seed2028_20261206_183349,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,21,21,1
+loss2_seed2028_20261206_183349,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+loss2_seed2028_20261206_183349,"reassign dispatches (task,attempt>=2) == reassigned_task_count",19,19,1
+loss2_seed2028_20261206_183349,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+loss2_seed2028_20261206_183349,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+loss2_seed2028_20261206_183349,run_summary.csv reassigned_task_count == server_summary.json,19,19,1
+loss2_seed2028_20261206_183349,run_summary.csv duplicate_results_dropped == server_summary.json,21,21,1
+loss2_seed2028_20261206_183349,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+loss2_seed2028_20261206_183349,run_summary.csv total_completion_time_ms == server_summary.json,1166.341,1166.341,1
+loss2_seed2028_20261206_183349,tasks.csv rows == committed_tasks,1000,1000,1
+loss2_seed2028_20261206_183349,tasks.csv task_ids unique,1000,1000,1
+loss2_seed2028_20261206_183349,tasks.csv task_ids == committed task_ids in log,1,1,1
+loss2_seed2028_20261206_183349,tasks.csv was_reassigned tasks <= reassigned_task_count,19,19,1
+loss2_seed2028_20261206_183349,worker 1: TASK_RESULT_RETX events == result_retransmissions,8,8,1
+loss2_seed2028_20261206_183349,worker 2: TASK_RESULT_RETX events == result_retransmissions,6,6,1
+loss2_seed2028_20261206_183349,worker 3: TASK_RESULT_RETX events == result_retransmissions,7,7,1
+loss2_seed2028_20261206_183349,worker 4: TASK_RESULT_RETX events == result_retransmissions,0,0,1
+loss2_seed2028_20261206_183349,pcap present (capture.pcap),1,1,1
+loss2_seed2029_20261206_183353,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+loss2_seed2029_20261206_183353,every task committed exactly once (max commits per task),1,1,1
+loss2_seed2029_20261206_183353,committed_tasks == total_tasks (100% completion),1000,1000,1
+loss2_seed2029_20261206_183353,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,24,24,1
+loss2_seed2029_20261206_183353,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+loss2_seed2029_20261206_183353,"reassign dispatches (task,attempt>=2) == reassigned_task_count",19,19,1
+loss2_seed2029_20261206_183353,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+loss2_seed2029_20261206_183353,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+loss2_seed2029_20261206_183353,run_summary.csv reassigned_task_count == server_summary.json,19,19,1
+loss2_seed2029_20261206_183353,run_summary.csv duplicate_results_dropped == server_summary.json,24,24,1
+loss2_seed2029_20261206_183353,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+loss2_seed2029_20261206_183353,run_summary.csv total_completion_time_ms == server_summary.json,1176.207,1176.207,1
+loss2_seed2029_20261206_183353,tasks.csv rows == committed_tasks,1000,1000,1
+loss2_seed2029_20261206_183353,tasks.csv task_ids unique,1000,1000,1
+loss2_seed2029_20261206_183353,tasks.csv task_ids == committed task_ids in log,1,1,1
+loss2_seed2029_20261206_183353,tasks.csv was_reassigned tasks <= reassigned_task_count,17,19,1
+loss2_seed2029_20261206_183353,worker 1: TASK_RESULT_RETX events == result_retransmissions,1,1,1
+loss2_seed2029_20261206_183353,worker 2: TASK_RESULT_RETX events == result_retransmissions,11,11,1
+loss2_seed2029_20261206_183353,worker 3: TASK_RESULT_RETX events == result_retransmissions,7,7,1
+loss2_seed2029_20261206_183353,worker 4: TASK_RESULT_RETX events == result_retransmissions,5,5,1
+loss2_seed2029_20261206_183353,pcap present (capture.pcap),1,1,1
+loss2_seed2030_20261206_183358,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+loss2_seed2030_20261206_183358,every task committed exactly once (max commits per task),1,1,1
+loss2_seed2030_20261206_183358,committed_tasks == total_tasks (100% completion),1000,1000,1
+loss2_seed2030_20261206_183358,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,23,23,1
+loss2_seed2030_20261206_183358,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+loss2_seed2030_20261206_183358,"reassign dispatches (task,attempt>=2) == reassigned_task_count",19,19,1
+loss2_seed2030_20261206_183358,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+loss2_seed2030_20261206_183358,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+loss2_seed2030_20261206_183358,run_summary.csv reassigned_task_count == server_summary.json,19,19,1
+loss2_seed2030_20261206_183358,run_summary.csv duplicate_results_dropped == server_summary.json,23,23,1
+loss2_seed2030_20261206_183358,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+loss2_seed2030_20261206_183358,run_summary.csv total_completion_time_ms == server_summary.json,1151.723,1151.723,1
+loss2_seed2030_20261206_183358,tasks.csv rows == committed_tasks,1000,1000,1
+loss2_seed2030_20261206_183358,tasks.csv task_ids unique,1000,1000,1
+loss2_seed2030_20261206_183358,tasks.csv task_ids == committed task_ids in log,1,1,1
+loss2_seed2030_20261206_183358,tasks.csv was_reassigned tasks <= reassigned_task_count,18,19,1
+loss2_seed2030_20261206_183358,worker 1: TASK_RESULT_RETX events == result_retransmissions,4,4,1
+loss2_seed2030_20261206_183358,worker 2: TASK_RESULT_RETX events == result_retransmissions,4,4,1
+loss2_seed2030_20261206_183358,worker 3: TASK_RESULT_RETX events == result_retransmissions,7,7,1
+loss2_seed2030_20261206_183358,worker 4: TASK_RESULT_RETX events == result_retransmissions,8,8,1
+loss2_seed2030_20261206_183358,pcap present (capture.pcap),1,1,1
+loss5_seed2026_20261206_183402,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+loss5_seed2026_20261206_183402,every task committed exactly once (max commits per task),1,1,1
+loss5_seed2026_20261206_183402,committed_tasks == total_tasks (100% completion),1000,1000,1
+loss5_seed2026_20261206_183402,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,49,49,1
+loss5_seed2026_20261206_183402,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+loss5_seed2026_20261206_183402,"reassign dispatches (task,attempt>=2) == reassigned_task_count",61,61,1
+loss5_seed2026_20261206_183402,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+loss5_seed2026_20261206_183402,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+loss5_seed2026_20261206_183402,run_summary.csv reassigned_task_count == server_summary.json,61,61,1
+loss5_seed2026_20261206_183402,run_summary.csv duplicate_results_dropped == server_summary.json,49,49,1
+loss5_seed2026_20261206_183402,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+loss5_seed2026_20261206_183402,run_summary.csv total_completion_time_ms == server_summary.json,3420.24,3420.24,1
+loss5_seed2026_20261206_183402,tasks.csv rows == committed_tasks,1000,1000,1
+loss5_seed2026_20261206_183402,tasks.csv task_ids unique,1000,1000,1
+loss5_seed2026_20261206_183402,tasks.csv task_ids == committed task_ids in log,1,1,1
+loss5_seed2026_20261206_183402,tasks.csv was_reassigned tasks <= reassigned_task_count,61,61,1
+loss5_seed2026_20261206_183402,worker 1: TASK_RESULT_RETX events == result_retransmissions,17,17,1
+loss5_seed2026_20261206_183402,worker 2: TASK_RESULT_RETX events == result_retransmissions,10,10,1
+loss5_seed2026_20261206_183402,worker 3: TASK_RESULT_RETX events == result_retransmissions,13,13,1
+loss5_seed2026_20261206_183402,worker 4: TASK_RESULT_RETX events == result_retransmissions,9,9,1
+loss5_seed2026_20261206_183402,pcap present (capture.pcap),1,1,1
+loss5_seed2027_20261206_183409,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+loss5_seed2027_20261206_183409,every task committed exactly once (max commits per task),1,1,1
+loss5_seed2027_20261206_183409,committed_tasks == total_tasks (100% completion),1000,1000,1
+loss5_seed2027_20261206_183409,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,50,50,1
+loss5_seed2027_20261206_183409,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+loss5_seed2027_20261206_183409,"reassign dispatches (task,attempt>=2) == reassigned_task_count",44,44,1
+loss5_seed2027_20261206_183409,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+loss5_seed2027_20261206_183409,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+loss5_seed2027_20261206_183409,run_summary.csv reassigned_task_count == server_summary.json,44,44,1
+loss5_seed2027_20261206_183409,run_summary.csv duplicate_results_dropped == server_summary.json,50,50,1
+loss5_seed2027_20261206_183409,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+loss5_seed2027_20261206_183409,run_summary.csv total_completion_time_ms == server_summary.json,2418.048,2418.048,1
+loss5_seed2027_20261206_183409,tasks.csv rows == committed_tasks,1000,1000,1
+loss5_seed2027_20261206_183409,tasks.csv task_ids unique,1000,1000,1
+loss5_seed2027_20261206_183409,tasks.csv task_ids == committed task_ids in log,1,1,1
+loss5_seed2027_20261206_183409,tasks.csv was_reassigned tasks <= reassigned_task_count,40,44,1
+loss5_seed2027_20261206_183409,worker 1: TASK_RESULT_RETX events == result_retransmissions,11,11,1
+loss5_seed2027_20261206_183409,worker 2: TASK_RESULT_RETX events == result_retransmissions,16,16,1
+loss5_seed2027_20261206_183409,worker 3: TASK_RESULT_RETX events == result_retransmissions,12,12,1
+loss5_seed2027_20261206_183409,worker 4: TASK_RESULT_RETX events == result_retransmissions,11,11,1
+loss5_seed2027_20261206_183409,pcap present (capture.pcap),1,1,1
+loss5_seed2028_20261206_183414,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+loss5_seed2028_20261206_183414,every task committed exactly once (max commits per task),1,1,1
+loss5_seed2028_20261206_183414,committed_tasks == total_tasks (100% completion),1000,1000,1
+loss5_seed2028_20261206_183414,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,48,48,1
+loss5_seed2028_20261206_183414,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+loss5_seed2028_20261206_183414,"reassign dispatches (task,attempt>=2) == reassigned_task_count",55,55,1
+loss5_seed2028_20261206_183414,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+loss5_seed2028_20261206_183414,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+loss5_seed2028_20261206_183414,run_summary.csv reassigned_task_count == server_summary.json,55,55,1
+loss5_seed2028_20261206_183414,run_summary.csv duplicate_results_dropped == server_summary.json,48,48,1
+loss5_seed2028_20261206_183414,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+loss5_seed2028_20261206_183414,run_summary.csv total_completion_time_ms == server_summary.json,3033.503,3033.503,1
+loss5_seed2028_20261206_183414,tasks.csv rows == committed_tasks,1000,1000,1
+loss5_seed2028_20261206_183414,tasks.csv task_ids unique,1000,1000,1
+loss5_seed2028_20261206_183414,tasks.csv task_ids == committed task_ids in log,1,1,1
+loss5_seed2028_20261206_183414,tasks.csv was_reassigned tasks <= reassigned_task_count,53,55,1
+loss5_seed2028_20261206_183414,worker 1: TASK_RESULT_RETX events == result_retransmissions,15,15,1
+loss5_seed2028_20261206_183414,worker 2: TASK_RESULT_RETX events == result_retransmissions,7,7,1
+loss5_seed2028_20261206_183414,worker 3: TASK_RESULT_RETX events == result_retransmissions,11,11,1
+loss5_seed2028_20261206_183414,worker 4: TASK_RESULT_RETX events == result_retransmissions,15,15,1
+loss5_seed2028_20261206_183414,pcap present (capture.pcap),1,1,1
+loss5_seed2029_20261206_183421,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+loss5_seed2029_20261206_183421,every task committed exactly once (max commits per task),1,1,1
+loss5_seed2029_20261206_183421,committed_tasks == total_tasks (100% completion),1000,1000,1
+loss5_seed2029_20261206_183421,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,47,47,1
+loss5_seed2029_20261206_183421,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+loss5_seed2029_20261206_183421,"reassign dispatches (task,attempt>=2) == reassigned_task_count",45,45,1
+loss5_seed2029_20261206_183421,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+loss5_seed2029_20261206_183421,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+loss5_seed2029_20261206_183421,run_summary.csv reassigned_task_count == server_summary.json,45,45,1
+loss5_seed2029_20261206_183421,run_summary.csv duplicate_results_dropped == server_summary.json,47,47,1
+loss5_seed2029_20261206_183421,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+loss5_seed2029_20261206_183421,run_summary.csv total_completion_time_ms == server_summary.json,2551.067,2551.067,1
+loss5_seed2029_20261206_183421,tasks.csv rows == committed_tasks,1000,1000,1
+loss5_seed2029_20261206_183421,tasks.csv task_ids unique,1000,1000,1
+loss5_seed2029_20261206_183421,tasks.csv task_ids == committed task_ids in log,1,1,1
+loss5_seed2029_20261206_183421,tasks.csv was_reassigned tasks <= reassigned_task_count,44,45,1
+loss5_seed2029_20261206_183421,worker 1: TASK_RESULT_RETX events == result_retransmissions,15,15,1
+loss5_seed2029_20261206_183421,worker 2: TASK_RESULT_RETX events == result_retransmissions,12,12,1
+loss5_seed2029_20261206_183421,worker 3: TASK_RESULT_RETX events == result_retransmissions,14,14,1
+loss5_seed2029_20261206_183421,worker 4: TASK_RESULT_RETX events == result_retransmissions,6,6,1
+loss5_seed2029_20261206_183421,pcap present (capture.pcap),1,1,1
+loss5_seed2030_20261206_183427,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+loss5_seed2030_20261206_183427,every task committed exactly once (max commits per task),1,1,1
+loss5_seed2030_20261206_183427,committed_tasks == total_tasks (100% completion),1000,1000,1
+loss5_seed2030_20261206_183427,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,51,51,1
+loss5_seed2030_20261206_183427,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+loss5_seed2030_20261206_183427,"reassign dispatches (task,attempt>=2) == reassigned_task_count",47,47,1
+loss5_seed2030_20261206_183427,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+loss5_seed2030_20261206_183427,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+loss5_seed2030_20261206_183427,run_summary.csv reassigned_task_count == server_summary.json,47,47,1
+loss5_seed2030_20261206_183427,run_summary.csv duplicate_results_dropped == server_summary.json,51,51,1
+loss5_seed2030_20261206_183427,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+loss5_seed2030_20261206_183427,run_summary.csv total_completion_time_ms == server_summary.json,2773.931,2773.931,1
+loss5_seed2030_20261206_183427,tasks.csv rows == committed_tasks,1000,1000,1
+loss5_seed2030_20261206_183427,tasks.csv task_ids unique,1000,1000,1
+loss5_seed2030_20261206_183427,tasks.csv task_ids == committed task_ids in log,1,1,1
+loss5_seed2030_20261206_183427,tasks.csv was_reassigned tasks <= reassigned_task_count,45,47,1
+loss5_seed2030_20261206_183427,worker 1: TASK_RESULT_RETX events == result_retransmissions,13,13,1
+loss5_seed2030_20261206_183427,worker 2: TASK_RESULT_RETX events == result_retransmissions,11,11,1
+loss5_seed2030_20261206_183427,worker 3: TASK_RESULT_RETX events == result_retransmissions,19,19,1
+loss5_seed2030_20261206_183427,worker 4: TASK_RESULT_RETX events == result_retransmissions,8,8,1
+loss5_seed2030_20261206_183427,pcap present (capture.pcap),1,1,1
+loss_seed2026_20261206_182735,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+loss_seed2026_20261206_182735,every task committed exactly once (max commits per task),1,1,1
+loss_seed2026_20261206_182735,committed_tasks == total_tasks (100% completion),1000,1000,1
+loss_seed2026_20261206_182735,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,125,125,1
+loss_seed2026_20261206_182735,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+loss_seed2026_20261206_182735,"reassign dispatches (task,attempt>=2) == reassigned_task_count",94,94,1
+loss_seed2026_20261206_182735,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+loss_seed2026_20261206_182735,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+loss_seed2026_20261206_182735,run_summary.csv reassigned_task_count == server_summary.json,94,94,1
+loss_seed2026_20261206_182735,run_summary.csv duplicate_results_dropped == server_summary.json,125,125,1
+loss_seed2026_20261206_182735,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+loss_seed2026_20261206_182735,run_summary.csv total_completion_time_ms == server_summary.json,5332.704,5332.704,1
+loss_seed2026_20261206_182735,tasks.csv rows == committed_tasks,1000,1000,1
+loss_seed2026_20261206_182735,tasks.csv task_ids unique,1000,1000,1
+loss_seed2026_20261206_182735,tasks.csv task_ids == committed task_ids in log,1,1,1
+loss_seed2026_20261206_182735,tasks.csv was_reassigned tasks <= reassigned_task_count,88,94,1
+loss_seed2026_20261206_182735,worker 1: TASK_RESULT_RETX events == result_retransmissions,23,23,1
+loss_seed2026_20261206_182735,worker 2: TASK_RESULT_RETX events == result_retransmissions,38,38,1
+loss_seed2026_20261206_182735,worker 3: TASK_RESULT_RETX events == result_retransmissions,40,40,1
+loss_seed2026_20261206_182735,worker 4: TASK_RESULT_RETX events == result_retransmissions,24,24,1
+loss_seed2026_20261206_182735,pcap present (capture.pcap),1,1,1
+loss_seed2027_20261206_182744,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+loss_seed2027_20261206_182744,every task committed exactly once (max commits per task),1,1,1
+loss_seed2027_20261206_182744,committed_tasks == total_tasks (100% completion),1000,1000,1
+loss_seed2027_20261206_182744,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,95,95,1
+loss_seed2027_20261206_182744,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+loss_seed2027_20261206_182744,"reassign dispatches (task,attempt>=2) == reassigned_task_count",95,95,1
+loss_seed2027_20261206_182744,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+loss_seed2027_20261206_182744,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+loss_seed2027_20261206_182744,run_summary.csv reassigned_task_count == server_summary.json,95,95,1
+loss_seed2027_20261206_182744,run_summary.csv duplicate_results_dropped == server_summary.json,95,95,1
+loss_seed2027_20261206_182744,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+loss_seed2027_20261206_182744,run_summary.csv total_completion_time_ms == server_summary.json,5112.968,5112.968,1
+loss_seed2027_20261206_182744,tasks.csv rows == committed_tasks,1000,1000,1
+loss_seed2027_20261206_182744,tasks.csv task_ids unique,1000,1000,1
+loss_seed2027_20261206_182744,tasks.csv task_ids == committed task_ids in log,1,1,1
+loss_seed2027_20261206_182744,tasks.csv was_reassigned tasks <= reassigned_task_count,85,95,1
+loss_seed2027_20261206_182744,worker 1: TASK_RESULT_RETX events == result_retransmissions,35,35,1
+loss_seed2027_20261206_182744,worker 2: TASK_RESULT_RETX events == result_retransmissions,27,27,1
+loss_seed2027_20261206_182744,worker 3: TASK_RESULT_RETX events == result_retransmissions,19,19,1
+loss_seed2027_20261206_182744,worker 4: TASK_RESULT_RETX events == result_retransmissions,14,14,1
+loss_seed2027_20261206_182744,pcap present (capture.pcap),1,1,1
+loss_seed2028_20261206_182754,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+loss_seed2028_20261206_182754,every task committed exactly once (max commits per task),1,1,1
+loss_seed2028_20261206_182754,committed_tasks == total_tasks (100% completion),1000,1000,1
+loss_seed2028_20261206_182754,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,106,106,1
+loss_seed2028_20261206_182754,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+loss_seed2028_20261206_182754,"reassign dispatches (task,attempt>=2) == reassigned_task_count",111,111,1
+loss_seed2028_20261206_182754,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+loss_seed2028_20261206_182754,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+loss_seed2028_20261206_182754,run_summary.csv reassigned_task_count == server_summary.json,111,111,1
+loss_seed2028_20261206_182754,run_summary.csv duplicate_results_dropped == server_summary.json,106,106,1
+loss_seed2028_20261206_182754,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+loss_seed2028_20261206_182754,run_summary.csv total_completion_time_ms == server_summary.json,5926.637,5926.637,1
+loss_seed2028_20261206_182754,tasks.csv rows == committed_tasks,1000,1000,1
+loss_seed2028_20261206_182754,tasks.csv task_ids unique,1000,1000,1
+loss_seed2028_20261206_182754,tasks.csv task_ids == committed task_ids in log,1,1,1
+loss_seed2028_20261206_182754,tasks.csv was_reassigned tasks <= reassigned_task_count,104,111,1
+loss_seed2028_20261206_182754,worker 1: TASK_RESULT_RETX events == result_retransmissions,28,28,1
+loss_seed2028_20261206_182754,worker 2: TASK_RESULT_RETX events == result_retransmissions,21,21,1
+loss_seed2028_20261206_182754,worker 3: TASK_RESULT_RETX events == result_retransmissions,30,30,1
+loss_seed2028_20261206_182754,worker 4: TASK_RESULT_RETX events == result_retransmissions,27,27,1
+loss_seed2028_20261206_182754,pcap present (capture.pcap),1,1,1
+loss_seed2029_20261206_182803,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+loss_seed2029_20261206_182803,every task committed exactly once (max commits per task),1,1,1
+loss_seed2029_20261206_182803,committed_tasks == total_tasks (100% completion),1000,1000,1
+loss_seed2029_20261206_182803,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,115,115,1
+loss_seed2029_20261206_182803,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+loss_seed2029_20261206_182803,"reassign dispatches (task,attempt>=2) == reassigned_task_count",82,82,1
+loss_seed2029_20261206_182803,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+loss_seed2029_20261206_182803,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+loss_seed2029_20261206_182803,run_summary.csv reassigned_task_count == server_summary.json,82,82,1
+loss_seed2029_20261206_182803,run_summary.csv duplicate_results_dropped == server_summary.json,115,115,1
+loss_seed2029_20261206_182803,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+loss_seed2029_20261206_182803,run_summary.csv total_completion_time_ms == server_summary.json,4503.445,4503.445,1
+loss_seed2029_20261206_182803,tasks.csv rows == committed_tasks,1000,1000,1
+loss_seed2029_20261206_182803,tasks.csv task_ids unique,1000,1000,1
+loss_seed2029_20261206_182803,tasks.csv task_ids == committed task_ids in log,1,1,1
+loss_seed2029_20261206_182803,tasks.csv was_reassigned tasks <= reassigned_task_count,78,82,1
+loss_seed2029_20261206_182803,worker 1: TASK_RESULT_RETX events == result_retransmissions,26,26,1
+loss_seed2029_20261206_182803,worker 2: TASK_RESULT_RETX events == result_retransmissions,25,25,1
+loss_seed2029_20261206_182803,worker 3: TASK_RESULT_RETX events == result_retransmissions,24,24,1
+loss_seed2029_20261206_182803,worker 4: TASK_RESULT_RETX events == result_retransmissions,40,40,1
+loss_seed2029_20261206_182803,pcap present (capture.pcap),1,1,1
+loss_seed2030_20261206_182811,committed (RESULT_COMMITTED in log) == committed_tasks,1000,1000,1
+loss_seed2030_20261206_182811,every task committed exactly once (max commits per task),1,1,1
+loss_seed2030_20261206_182811,committed_tasks == total_tasks (100% completion),1000,1000,1
+loss_seed2030_20261206_182811,duplicates (DUPLICATE_SUPPRESSED_REACK) == duplicate_results_dropped,103,103,1
+loss_seed2030_20261206_182811,stale fences (STALE_FENCE_REJECTED) == stale_results_fenced,0,0,1
+loss_seed2030_20261206_182811,"reassign dispatches (task,attempt>=2) == reassigned_task_count",102,102,1
+loss_seed2030_20261206_182811,run_summary.csv committed_tasks == server_summary.json,1000,1000,1
+loss_seed2030_20261206_182811,run_summary.csv total_tasks == server_summary.json,1000,1000,1
+loss_seed2030_20261206_182811,run_summary.csv reassigned_task_count == server_summary.json,102,102,1
+loss_seed2030_20261206_182811,run_summary.csv duplicate_results_dropped == server_summary.json,103,103,1
+loss_seed2030_20261206_182811,run_summary.csv stale_results_fenced == server_summary.json,0,0,1
+loss_seed2030_20261206_182811,run_summary.csv total_completion_time_ms == server_summary.json,5518.302,5518.302,1
+loss_seed2030_20261206_182811,tasks.csv rows == committed_tasks,1000,1000,1
+loss_seed2030_20261206_182811,tasks.csv task_ids unique,1000,1000,1
+loss_seed2030_20261206_182811,tasks.csv task_ids == committed task_ids in log,1,1,1
+loss_seed2030_20261206_182811,tasks.csv was_reassigned tasks <= reassigned_task_count,92,102,1
+loss_seed2030_20261206_182811,worker 1: TASK_RESULT_RETX events == result_retransmissions,18,18,1
+loss_seed2030_20261206_182811,worker 2: TASK_RESULT_RETX events == result_retransmissions,20,20,1
+loss_seed2030_20261206_182811,worker 3: TASK_RESULT_RETX events == result_retransmissions,41,41,1
+loss_seed2030_20261206_182811,worker 4: TASK_RESULT_RETX events == result_retransmissions,24,24,1
+loss_seed2030_20261206_182811,pcap present (capture.pcap),1,1,1

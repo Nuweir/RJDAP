@@ -1,0 +1,7 @@
+run_id=crash_seed2028_20261206_182724
+scenario=crash
+seed=2028
+git_commit=fc2abcb
+kernel=6.18.58.1-microsoft-standard-WSL2
+server_exit_code=0
+workers_stopped_by_runner=none
