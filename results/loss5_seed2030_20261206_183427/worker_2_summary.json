@@ -1,0 +1,23 @@
+{
+  "worker_id": 2,
+  "registered": true,
+  "tasks_executed": 211,
+  "acks_received": 211,
+  "result_retransmissions": 11,
+  "abandoned_results": 0,
+  "malformed_packets_dropped": 0,
+  "compute_time_ms": 9.503,
+  "active_session_ms": 2726.47,
+  "worker_idle_time_ms": 2716.968,
+  "total_runtime_ms": 3957.825,
+  "socket_errors_handled": 0,
+  "socket_send_errors": 0,
+  "socket_recv_errors": 0,
+  "last_socket_error": null,
+  "fragments_sent": 0,
+  "messages_fragmented": 0,
+  "fragments_received": 0,
+  "messages_reassembled": 0,
+  "fragments_dropped": 0,
+  "reassembly_timeouts": 0
+}
