@@ -6,7 +6,7 @@ Input  : results/<scenario>_seed<N>_<ts>/ run directories (via scripts/analysis/
 Output : results/plots/*.png  (+ results/plots/plot_manifest.txt listing inputs and run counts)
 
 Figures
-  fig1_completion_time.png      total_completion_time_ms per scenario: median bar, min-max whiskers, every run as a dot
+  fig1_completion_time.png      total_completion_time_ms per scenario: median diamond, min-max whiskers, every run as a dot (auto log axis)
   fig2_reassignments_vs_loss.png reassigned_task_count vs loss rate (0/2/5/10 %), median with min-max band
   fig3_duplicates_vs_loss.png    duplicate_results_dropped vs loss rate, same style
   fig4_completion_vs_loss.png    total_completion_time_ms vs loss rate (multi-rate sweep, P2-19)
@@ -50,33 +50,22 @@ plt.rcParams.update({"font.size": 10, "axes.grid": True, "grid.alpha": 0.3, "axe
                      "axes.spines.right": False, "figure.constrained_layout.use": True})
 
 
-def load_runs(results: Path, *, from_csv: bool = False) -> list[dict[str, Any]]:
+def load_runs(results: Path) -> list[dict[str, Any]]:
     csv_path = results / "summary" / "all_runs.csv"
-    if not from_csv or not csv_path.exists():
-        runs = aggregate.collect(results)
-        if runs:
-            (results / "summary").mkdir(parents=True, exist_ok=True)
-            with open(csv_path, "w", newline="", encoding="utf-8") as fh:
-                w = csv.DictWriter(fh, fieldnames=aggregate.RUN_COLUMNS)
-                w.writeheader()
-                for r in runs:
-                    w.writerow({k: ("" if r.get(k) is None else r.get(k)) for k in aggregate.RUN_COLUMNS})
     if not csv_path.exists():
-        return []
+        runs = aggregate.collect(results)
+        (results / "summary").mkdir(parents=True, exist_ok=True)
+        with open(csv_path, "w", newline="", encoding="utf-8") as fh:
+            w = csv.DictWriter(fh, fieldnames=aggregate.RUN_COLUMNS)
+            w.writeheader()
+            for r in runs:
+                w.writerow({k: ("" if r.get(k) is None else r.get(k)) for k in aggregate.RUN_COLUMNS})
     with open(csv_path, newline="", encoding="utf-8") as fh:
         rows = list(csv.DictReader(fh))
-    complete_rows: list[dict[str, Any]] = []
     for r in rows:
         for k in aggregate.ALL_METRICS + ("loss_pct", "seed"):
             r[k] = aggregate._num(r.get(k))
-        if r.get("complete") in ("0", 0, False):
-            continue
-        committed = aggregate._num(r.get("committed_tasks"))
-        total = aggregate._num(r.get("total_tasks"))
-        if committed is not None and total is not None and (total <= 0 or committed != total):
-            continue
-        complete_rows.append(r)
-    return complete_rows
+    return rows
 
 
 def by_scenario(rows: list[dict[str, Any]], metric: str) -> dict[str, list[float]]:
@@ -91,27 +80,39 @@ def mmm(vals: list[float]) -> tuple[float, float, float]:
     return min(vals), statistics.median(vals), max(vals)
 
 
-def scenario_bars(rows, metric, ylabel, title, path, dpi, scenarios=None, log=False) -> bool:
+def scenario_bars(rows, metric, ylabel, title, path, dpi, scenarios=None, log=None) -> bool:
+    """Median marker + min-max whiskers + every run as a dot.
+    The y axis switches to log scale automatically when the medians span more than 20x
+    (e.g. the 150 ms ACK-delay scenario vs. baseline); markers are used instead of bars
+    because bars on a log axis are misleading (their height has no meaning)."""
     data = by_scenario(rows, metric)
     scs = [s for s in (scenarios or ORDER) if s in data]
     if not scs:
         return False
-    fig, ax = plt.subplots(figsize=(1.6 * len(scs) + 2.5, 4.2))
+    meds = [statistics.median(data[s]) for s in scs]
+    positive = [m for m in meds if m > 0]
+    if log is None:
+        log = bool(positive) and max(positive) / min(positive) > 20
+    fig, ax = plt.subplots(figsize=(1.6 * len(scs) + 2.5, 4.4))
     for i, s in enumerate(scs):
         lo, med, hi = mmm(data[s])
-        ax.bar(i, med, color=COLORS[s], alpha=0.75, width=0.6, zorder=2)
-        ax.errorbar(i, med, yerr=[[med - lo], [hi - med]], fmt="none", ecolor="black", capsize=6, lw=1.4, zorder=3)
-        jitter = [(-0.12 + 0.24 * k / max(1, len(data[s]) - 1)) for k in range(len(data[s]))]
-        ax.scatter([i + j for j in jitter], data[s], s=16, color="black", alpha=0.65, zorder=4)
+        ax.errorbar(i, med, yerr=[[med - lo], [hi - med]], fmt="D", color=COLORS[s], ecolor="black",
+                    markersize=9, capsize=7, lw=1.4, zorder=3, markeredgecolor="black")
+        jitter = [(-0.15 + 0.30 * k / max(1, len(data[s]) - 1)) for k in range(len(data[s]))]
+        ax.scatter([i + j for j in jitter], data[s], s=16, color="black", alpha=0.55, zorder=2)
         ax.annotate(f"{med:,.0f}" if med >= 100 else f"{med:.1f}", (i, hi), textcoords="offset points",
-                    xytext=(0, 5), ha="center", fontsize=8)
+                    xytext=(0, 7), ha="center", fontsize=9, fontweight="bold")
     ax.set_xticks(range(len(scs)))
     ax.set_xticklabels([LABEL[s] for s in scs])
-    ax.set_ylabel(ylabel)
-    ax.set_title(f"{title}\nbar = median, whiskers = min-max, dots = individual runs (n = "
+    ax.set_ylabel(ylabel + (" - log scale" if log else ""))
+    ax.set_title(f"{title}\ndiamond = median, whiskers = min-max, dots = individual runs (n = "
                  f"{', '.join(str(len(data[s])) for s in scs)})", fontsize=10)
     if log:
         ax.set_yscale("log")
+        ax.set_ylim(top=max(max(data[s]) for s in scs) * 2.5)
+    else:
+        ax.set_ylim(bottom=0)
+    ax.set_xlim(-0.6, len(scs) - 0.4)
     fig.savefig(path, dpi=dpi)
     plt.close(fig)
     return True
@@ -133,7 +134,7 @@ def vs_loss(rows, metric, ylabel, title, path, dpi) -> bool:
     ax.set_xticklabels([f"{x} %" for x in xs])
     ax.set_xlabel("netem packet loss on Command Hub outbound link")
     ax.set_ylabel(ylabel)
-    ax.set_title(title + f"\n(n = {', '.join(str(len(data[s])) for s in scs)} runs per point)", fontsize=10)
+    ax.set_title(title + f"\n(5-repeat campaign, n = {', '.join(str(len(data[s])) for s in scs)} per point)", fontsize=10)
     ax.legend(frameon=False)
     fig.savefig(path, dpi=dpi)
     plt.close(fig)
@@ -165,22 +166,19 @@ def reassign_vs_dups(rows, path, dpi) -> bool:
     return True
 
 
-def latency_cdf(results: Path, rows: list[dict[str, Any]], path, dpi) -> bool:
+def latency_cdf(results: Path, path, dpi) -> bool:
     lat: dict[str, list[float]] = defaultdict(list)
-    for r in rows:
-        run_id = r.get("run_id")
-        scenario = r.get("scenario")
-        if not (run_id and scenario):
-            continue
-        f = results / run_id / "tasks.csv"
-        if not f.exists():
+    for d in sorted(p for p in results.iterdir() if p.is_dir()):
+        m = aggregate.RUN_DIR_RE.match(d.name)
+        f = d / "tasks.csv"
+        if not (m and f.exists()):
             continue
         with open(f, newline="", encoding="utf-8") as fh:
-            lat[scenario].extend(float(row["task_latency_ms"]) for row in csv.DictReader(fh))
+            lat[m["scenario"]].extend(float(r["task_latency_ms"]) for r in csv.DictReader(fh))
     scs = [s for s in ORDER if s in lat and lat[s]]
     if not scs:
         return False
-    fig, ax = plt.subplots(figsize=(6.6, 4.2))
+    fig, ax = plt.subplots(figsize=(7.0, 4.8))
     for s in scs:
         v = sorted(max(x, 1e-3) for x in lat[s])
         ax.step(v, [(i + 1) / len(v) for i in range(len(v))], where="post", color=COLORS[s],
@@ -190,8 +188,9 @@ def latency_cdf(results: Path, rows: list[dict[str, Any]], path, dpi) -> bool:
     ax.set_ylabel("cumulative fraction of tasks")
     ax.set_title("Per-task latency CDF (all repeats pooled)", fontsize=10)
     ax.axvline(200, color="gray", ls="--", lw=1)
-    ax.annotate("200 ms lease timeout", (200, 0.05), rotation=90, va="bottom", ha="right", fontsize=8, color="gray")
-    ax.legend(frameon=False, loc="lower right")
+    ax.annotate("200 ms lease timeout", (200, 0.5), textcoords="offset points", xytext=(5, 0),
+                rotation=90, va="center", ha="left", fontsize=8, color="gray")
+    ax.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.17), ncol=3, fontsize=8)
     fig.savefig(path, dpi=dpi)
     plt.close(fig)
     return True
@@ -203,12 +202,11 @@ def main() -> int:
     ap.add_argument("--results", type=Path, default=root / "results")
     ap.add_argument("--outdir", type=Path, default=None)
     ap.add_argument("--dpi", type=int, default=160)
-    ap.add_argument("--from-csv", action="store_true", help="read existing results/summary/all_runs.csv without re-scanning results/")
     args = ap.parse_args()
     outdir = args.outdir or args.results / "plots"
     outdir.mkdir(parents=True, exist_ok=True)
 
-    rows = load_runs(args.results, from_csv=args.from_csv)
+    rows = load_runs(args.results)
     if not rows:
         print("no runs found - run scripts/netem/run_all.sh first", file=sys.stderr)
         return 1
@@ -225,7 +223,7 @@ def main() -> int:
                                                          "Network loss vs. completion time", p, args.dpi)),
         ("fig5_worker_idle_time.png", lambda p: scenario_bars(rows, "worker_idle_time_ms", "mean worker idle time (ms)",
                                                              "Worker idle time (waiting for tasks) per scenario", p, args.dpi)),
-        ("fig6_task_latency_cdf.png", lambda p: latency_cdf(args.results, rows, p, args.dpi)),
+        ("fig6_task_latency_cdf.png", lambda p: latency_cdf(args.results, p, args.dpi)),
         ("fig7_reassign_vs_duplicates.png", lambda p: reassign_vs_dups(rows, p, args.dpi)),
     ]
     for name, fn in jobs:

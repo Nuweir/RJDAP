@@ -1,0 +1,10 @@
+inputs: /home/asser/RJDAP/results/summary/all_runs.csv
+runs per scenario: baseline=5, loss2=5, loss5=5, loss=5, crash=5, delay=5
+figures:
+  fig1_completion_time.png
+  fig2_reassignments_vs_loss.png
+  fig3_duplicates_vs_loss.png
+  fig4_completion_vs_loss.png
+  fig5_worker_idle_time.png
+  fig6_task_latency_cdf.png
+  fig7_reassign_vs_duplicates.png
