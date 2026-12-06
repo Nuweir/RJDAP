@@ -1,0 +1,7 @@
+run_id=delay_seed2026_20261206_182821
+scenario=delay
+seed=2026
+git_commit=fc2abcb
+kernel=6.18.58.1-microsoft-standard-WSL2
+server_exit_code=0
+workers_stopped_by_runner=none
