@@ -42,7 +42,8 @@ Core protocol code, `scripts/audit_pcap.py`, `scripts/analysis/verify_logs.py`, 
 - `src/rjdap/worker.py`: Worker UDP client (join handshake, compute cache, bounded backoff, heartbeats, `SIGTERM` handler).
 - `src/rjdap/metrics.py`: Latency percentiles and `run_summary.csv` / `tasks.csv` exporters.
 - `scripts/run_baseline.py`: Localhost baseline runner (1 server + 4 workers, 1,000 tasks).
-- `scripts/audit_pcap.py`: Stdlib libpcap decoder verifying headers, reserved bytes, lengths, CRC-32, reassignments, and ACK status codes against `server.log` and `server_summary.json`.
+- `scripts/audit_pcap.py`: Libpcap forensic verifier using `rjdap.protocol` to check headers, reserved bytes, lengths, CRC-32, reassignments, and ACK status codes against `server.log` and `server_summary.json` (writes `results/forensic_audit_report.md` by default; supports `--results-dir`, `--all-dirs`, `--output`).
+- `scripts/rjdap.lua`: Wireshark Lua dissector decoding the 20-byte header, all 8 flag bits, all 5 payload formats, and live IEEE 802.3 CRC-32 checks.
 - `scripts/verify_linux.sh`: One-command Linux check running unit tests, localhost baseline, and all 4 `tc netem` scenarios.
 - `scripts/netem/`: Linux `ip netns` + `veth` topology and experiment scripts (`topology.sh`, `run_experiment.sh`, `run_all.sh`, `run_loss_sweep.sh`, `abort.sh`).
 - `scripts/analysis/`: `verify_logs.py`, `aggregate.py`, and `plot_results.py`.
@@ -111,7 +112,7 @@ Note for Windows checkouts: if Git checked out `.sh` files with CRLF line ending
 
 ```bash
 python3 scripts/analysis/verify_logs.py    # 625/625 checks passing
-python3 scripts/audit_pcap.py              # 105,132 packets across 30 pcaps, 0 errors
+python3 scripts/audit_pcap.py              # 105,132 packets across 30 pcaps, 0 errors (--results-dir, --output)
 python3 scripts/analysis/aggregate.py      # min/median/max CSVs
 python3 scripts/analysis/plot_results.py   # requires matplotlib
 ```
