@@ -63,7 +63,7 @@
 \section{Audit Scope and Environment}
 This report checks the 30 committed \texttt{tc netem} runs in \texttt{results/} (\texttt{20261206\_182700} to \texttt{20261206\_183427}, git commit \texttt{fc2abcb}). Six scenarios ran with five deterministic workload seeds (\texttt{2026--2030}) each: four required scenarios (\texttt{baseline}, \texttt{crash}, \texttt{loss} at 10\%, \texttt{delay} at 150\,ms outbound) and two optional loss-sweep points (\texttt{loss2} at 2\%, \texttt{loss5} at 5\%). Each run dispatched 1,000 SHA-256 range-scan tasks (\texttt{range\_size=64}) from the Command Hub inside the \texttt{rjdap\_hub} namespace (\texttt{veth\_hub}, \texttt{10.200.0.1:9999}) to four workers on the host side (\texttt{veth\_host}, \texttt{10.200.0.2}).
 
-All 30 runs recorded \texttt{kernel=6.18.58.1-microsoft-standard-WSL2} in \texttt{meta.txt}, \texttt{server\_exit\_code=0}, and \texttt{workers\_stopped\_by\_runner=none}. Captures were recorded on \texttt{veth\_host} using \texttt{tcpdump -i veth\_host -nn -U -s 0 -w capture.pcap "udp port 9999"}. Full-corpus parsing used \texttt{scripts/audit\_pcap.py} (Python stdlib libpcap decoder), with selected recovery frames cross-checked via \texttt{TShark 4.6.4}.
+All 30 runs recorded \texttt{kernel=6.18.58.1-microsoft-standard-WSL2} in \texttt{meta.txt}, \texttt{server\_exit\_code=0}, and \texttt{workers\_stopped\_by\_runner=none}. Captures were recorded on \texttt{veth\_host} using \texttt{tcpdump -i veth\_host -nn -U -s 0 -w capture.pcap "udp port 9999"}. Full-corpus parsing and IEEE 802.3 CRC-32 verification used \texttt{scripts/audit\_pcap.py} (Python stdlib libpcap decoder), with packet-level inspection in \texttt{Wireshark 4.6.9} and \texttt{TShark 4.6.4}/\texttt{4.6.9} using byte-slice display filters over \texttt{data.data}.
 
 \begin{table}[H]
 \centering
@@ -225,6 +225,80 @@ F27 t=0.254687s 10.200.0.2:52537 -> 10.200.0.1:9999  TASK_RESULT   flags=0x04 w=
 F36 t=0.303232s 10.200.0.1:9999  -> 10.200.0.2:52537 ACK_RESULT    flags=0x0A w=1 att=1 fnc=1 len=24 crc=0x5643EF8A status=0 cw=1
 F43 t=0.405459s 10.200.0.1:9999  -> 10.200.0.2:52537 ACK_RESULT    flags=0x0A w=1 att=1 fnc=1 len=24 crc=0xEEFF88EF status=1 cw=1
 \end{lstlisting}
+
+\section{Wireshark Packet Inspection}
+Table~\ref{tab:ws_filters} summarizes the \texttt{data.data} byte-slice display filters applied in \texttt{Wireshark 4.6.9} and \texttt{TShark 4.6.9} to verify header integrity, \texttt{Fence\_Token} reassignments, \texttt{ACK\_RESULT} status codes, and per-task traces.
+
+\begin{table}[H]
+\centering
+\scriptsize
+\caption{Wireshark display filters (\texttt{data.data} byte slices) and observed frame counts.}
+\label{tab:ws_filters}
+\renewcommand{\arraystretch}{1.12}
+\begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}X l@{}}
+\toprule
+\textbf{Verification Check} & \textbf{Display Filter} & \textbf{Result} \\
+\midrule
+Header integrity (bad magic/ver/type/res.) & \texttt{udp.port == 9999 \&\& (data.data[0:2] != 52:4a || data.data[2] < 0x11 || data.data[2] > 0x15 || data.data[18:2] != 00:00)} & 0 (\texttt{loss\_seed2026}) \\
+\texttt{Fence\_Token} reassignments ($\ge 2$) & \texttt{data.data[0:2] == 52:4a \&\& data.data[2] == 0x13 \&\& data.data[11] >= 0x02} & 88 (\texttt{loss\_seed2026}) \\
+\texttt{ACK\_RESULT status=0} (committed) & \texttt{data.data[0:2] == 52:4a \&\& data.data[2] == 0x15 \&\& data.data[20] == 0x00} & 888 (\texttt{loss}), 1,000 (\texttt{delay}) \\
+\texttt{ACK\_RESULT status=1} (duplicate re-ACK) & \texttt{data.data[0:2] == 52:4a \&\& data.data[2] == 0x15 \&\& data.data[20] == 0x01} & 112 (\texttt{loss}), 1,000 (\texttt{delay}) \\
+\texttt{ACK\_RESULT status=2} (\texttt{STALE\_FENCE}) & \texttt{data.data[0:2] == 52:4a \&\& data.data[2] == 0x15 \&\& data.data[20] == 0x02} & 0 (all 30 runs) \\
+Per-task trace (e.g.\ \texttt{task\_id=42}) & \texttt{udp.port == 9999 \&\& data.data[6:4] == 00:00:00:2a} & 6 frames (\texttt{loss\_seed2026}) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.92\textwidth]{screenshots/ws_baseline_task1.png}
+    \caption{Baseline (\texttt{baseline\_seed2026}, \texttt{task\_id=1}): Frame~17 \texttt{ACK\_RESULT} (\texttt{status=0}, \texttt{committed\_worker=1}, \texttt{CRC-32=0x5643EF8A}) highlighted in raw Packet Bytes (\texttt{Data (24 bytes)}: 20\,B header + 4\,B payload).}
+    \label{fig:ws_baseline}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.92\textwidth]{screenshots/ws_crash_task245.png}
+    \caption{Worker Crash (\texttt{crash\_seed2026}, \texttt{task\_id=245}): Frame~3007 \texttt{TASK\_DISPATCH} reassigning the task from killed Worker~1 (Frame~738, \texttt{att=1/fnc=1}) to Worker~3 (\texttt{att=2/fnc=2}, \texttt{Flags=0x04 RETRANSMIT}, identical \texttt{CRC-32=0xB733001C}).}
+    \label{fig:ws_crash}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.92\textwidth]{screenshots/ws_loss_reassignments.png}
+    \caption{Severe Loss (\texttt{loss\_seed2026}): Display filter isolating all 88 captured \texttt{TASK\_DISPATCH} reassignments with \texttt{Fence\_Token >= 2} (\texttt{Displayed: 88 (2.7\%)}). Frame~266 (\texttt{task\_id=42}) is expanded.}
+    \label{fig:ws_loss_reass}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.92\textwidth]{screenshots/ws_loss_task42.png}
+    \caption{Severe Loss (\texttt{loss\_seed2026}, \texttt{task\_id=42}): Full captured recovery sequence (Frames~266, 272, 369, 371, 376, 377) with Frame~377 \texttt{ACK\_RESULT} (\texttt{status=1 DUPLICATE\_SUPPRESSED\_REACK}, \texttt{CRC-32=0xEEFF88EF}) highlighted.}
+    \label{fig:ws_loss_task42}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.92\textwidth]{screenshots/ws_delay_task1.png}
+    \caption{Delayed ACKs (\texttt{delay\_seed2026}, \texttt{task\_id=1}): Five-packet sequence showing initial result (Frame~24), 100\,ms retransmission (Frame~27), delayed \texttt{status=0} ACK (Frame~36), and \texttt{status=1} duplicate re-ACK (Frame~43, highlighted).}
+    \label{fig:ws_delay}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \begin{minipage}[t]{0.49\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{screenshots/ws_header_integrity.png}
+        \caption{Header integrity filter on \texttt{loss\_seed2026}: \texttt{Displayed: 0 (0.0\%)} invalid magic, version/type, or reserved bytes across 3,219 packets.}
+        \label{fig:ws_integrity}
+    \end{minipage}\hfill
+    \begin{minipage}[t]{0.49\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{screenshots/ws_loss_ack_status2.png}
+        \caption{\texttt{ACK\_RESULT status=2} (\texttt{STALE\_FENCE}) filter on \texttt{loss\_seed2026}: \texttt{Displayed: 0 (0.0\%)}, matching \texttt{server\_summary.json}.}
+        \label{fig:ws_status2}
+    \end{minipage}
+\end{figure}
 
 \section{Why Certain Counters Are Zero in the \texttt{netem} Campaign}
 \begin{itemize}

@@ -43,12 +43,11 @@ Core protocol code, `scripts/audit_pcap.py`, `scripts/analysis/verify_logs.py`, 
 - `src/rjdap/metrics.py`: Latency percentiles and `run_summary.csv` / `tasks.csv` exporters.
 - `scripts/run_baseline.py`: Localhost baseline runner (1 server + 4 workers, 1,000 tasks).
 - `scripts/audit_pcap.py`: Libpcap forensic verifier using `rjdap.protocol` to check headers, reserved bytes, lengths, CRC-32, reassignments, and ACK status codes against `server.log` and `server_summary.json` (writes `results/forensic_audit_report.md` by default; supports `--results-dir`, `--all-dirs`, `--output`).
-- `scripts/rjdap.lua`: Wireshark Lua dissector decoding the 20-byte header, all 8 flag bits, all 5 payload formats, and live IEEE 802.3 CRC-32 checks.
 - `scripts/verify_linux.sh`: One-command Linux check running unit tests, localhost baseline, and all 4 `tc netem` scenarios.
 - `scripts/netem/`: Linux `ip netns` + `veth` topology and experiment scripts (`topology.sh`, `run_experiment.sh`, `run_all.sh`, `run_loss_sweep.sh`, `abort.sh`).
 - `scripts/analysis/`: `verify_logs.py`, `aggregate.py`, and `plot_results.py`.
 - `tests/`: 74 unit and loopback fault-injection tests.
-- `docs/`: `proposal.pdf`, `mini_rfc_draft.tex`/`.pdf` (Sections 1–7), `forensic_audit_report.tex`/`.pdf` (30-run pcap audit), `environment.txt`, `resources.txt`, and `verification_20261219_205536.txt`.
+- `docs/`: `proposal.pdf`, `mini_rfc_draft.tex`/`.pdf` (Sections 1–7), `forensic_audit_report.tex`/`.pdf` (30-run pcap audit), `screenshots/` (Wireshark captures), `environment.txt`, `resources.txt`, and `verification_20261219_205536.txt`.
 - `logs/`: Phase 1 localhost baseline logs and summaries.
 - `results/`: 30 committed Linux `tc netem` runs (`baseline`, `crash`, `loss`, `delay`, `loss2`, `loss5` × 5 seeds), `results/summary/` CSVs, and `results/plots/` PNGs.
 

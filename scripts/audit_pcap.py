@@ -4,7 +4,7 @@ Decodes libpcap captures directly (no tshark dependency) using rjdap.protocol,
 verifies every 20-byte header and IEEE 802.3 CRC-32 checksum, audits Fence_Token
 reassignments and ACK_RESULT status codes (0/1/2), reconciles counts against
 server.log and server_summary.json, and extracts representative wire + log traces
-with ready-to-use Wireshark display filters for scripts/rjdap.lua.
+with Wireshark display filters.
 """
 
 from __future__ import annotations
@@ -381,14 +381,15 @@ def build_markdown_report(results_root: Path, audits: list[dict[str, Any]]) -> s
             "",
             "## 3. Extracted Trace Excerpts & Wireshark Screenshot Guide",
             "",
-            "Load the custom Wireshark dissector (`scripts/rjdap.lua`) when opening any capture:",
+            "Open any capture in Wireshark:",
             "```bash",
-            "wireshark -X lua_script:scripts/rjdap.lua results/<run_dir>/capture.pcap",
+            "wireshark results/<run_dir>/capture.pcap",
             "```",
-            "Useful Wireshark display filters with `scripts/rjdap.lua`:",
-            "- Verify 0 bad CRC-32 packets: `rjdap.crc32_valid == 0` (Displayed count = `0`)",
-            "- All `Fence_Token` reassignments: `rjdap.msg_type == 3 && rjdap.fence_token >= 2`",
-            "- `ACK_RESULT` status `0` / `1` / `2`: `rjdap.ack_status == 0` / `rjdap.ack_status == 1` / `rjdap.ack_status == 2`",
+            "Useful Wireshark display filters:",
+            "- Header integrity check (magic/version/type/reserved; Displayed count = `0`): `udp.port == 9999 && (data.data[0:2] != 52:4a || data.data[2] < 0x11 || data.data[2] > 0x15 || data.data[18:2] != 00:00)`",
+            "- All `Fence_Token` reassignments: `data.data[0:2] == 52:4a && data.data[2] == 0x13 && data.data[11] >= 0x02`",
+            "- `ACK_RESULT` status `0` / `1` / `2`: `data.data[0:2] == 52:4a && data.data[2] == 0x15 && data.data[20] == 0x00` / `0x01` / `0x02`",
+            "- IEEE 802.3 CRC-32 (bytes 14–17) is verified by `scripts/audit_pcap.py` via `zlib.crc32`.",
             "",
         ]
     )
@@ -419,13 +420,14 @@ def build_markdown_report(results_root: Path, audits: list[dict[str, Any]]) -> s
         audit = by_scenario[scenario]
         run_dir = results_root / audit["run_dir"]
         wire_lines, log_lines = extract_task_trace(run_dir, tid)
+        tid_hex = ":".join(f"{b:02x}" for b in tid.to_bytes(4, "big"))
         lines.extend(
             [
                 f"### 3.{len([x for x in lines if x.startswith('### 3.')]) + 1} {title}",
                 f"- **Run:** `results/{audit['run_dir']}`",
                 f"- **Sample `task_id`:** `{tid}`",
-                f"- **Wireshark command:** `wireshark -X lua_script:scripts/rjdap.lua results/{audit['run_dir']}/capture.pcap`",
-                f"- **Wireshark display filter:** `rjdap.task_id == {tid}`",
+                f"- **Wireshark command:** `wireshark results/{audit['run_dir']}/capture.pcap`",
+                f"- **Wireshark display filter:** `udp.port == 9999 && data.data[6:4] == {tid_hex}`",
             ]
         )
         kill_file = run_dir / "kill_event.txt"
