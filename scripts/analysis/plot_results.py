@@ -61,7 +61,7 @@ def load_runs(results: Path) -> list[dict[str, Any]]:
             for r in runs:
                 w.writerow({k: ("" if r.get(k) is None else r.get(k)) for k in aggregate.RUN_COLUMNS})
     with open(csv_path, newline="", encoding="utf-8") as fh:
-        rows = list(csv.DictReader(fh))
+        rows = [r for r in csv.DictReader(fh) if r.get("complete", "1") == "1"]
     for r in rows:
         for k in aggregate.ALL_METRICS + ("loss_pct", "seed"):
             r[k] = aggregate._num(r.get(k))
@@ -166,15 +166,16 @@ def reassign_vs_dups(rows, path, dpi) -> bool:
     return True
 
 
-def latency_cdf(results: Path, path, dpi) -> bool:
+def latency_cdf(results: Path, path, dpi, rows: list[dict[str, Any]] | None = None) -> bool:
     lat: dict[str, list[float]] = defaultdict(list)
-    for d in sorted(p for p in results.iterdir() if p.is_dir()):
-        m = aggregate.RUN_DIR_RE.match(d.name)
-        f = d / "tasks.csv"
-        if not (m and f.exists()):
+    if rows is None:
+        rows = [r for r in aggregate.collect(results) if r.get("complete", 1)]
+    for r in rows:
+        f = results / str(r["run_id"]) / "tasks.csv"
+        if not f.exists():
             continue
         with open(f, newline="", encoding="utf-8") as fh:
-            lat[m["scenario"]].extend(float(r["task_latency_ms"]) for r in csv.DictReader(fh))
+            lat[r["scenario"]].extend(float(row["task_latency_ms"]) for row in csv.DictReader(fh))
     scs = [s for s in ORDER if s in lat and lat[s]]
     if not scs:
         return False
@@ -223,7 +224,7 @@ def main() -> int:
                                                          "Network loss vs. completion time", p, args.dpi)),
         ("fig5_worker_idle_time.png", lambda p: scenario_bars(rows, "worker_idle_time_ms", "mean worker idle time (ms)",
                                                              "Worker idle time (waiting for tasks) per scenario", p, args.dpi)),
-        ("fig6_task_latency_cdf.png", lambda p: latency_cdf(args.results, p, args.dpi)),
+        ("fig6_task_latency_cdf.png", lambda p: latency_cdf(args.results, p, args.dpi, rows=rows)),
         ("fig7_reassign_vs_duplicates.png", lambda p: reassign_vs_dups(rows, p, args.dpi)),
     ]
     for name, fn in jobs:

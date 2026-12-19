@@ -1,0 +1,485 @@
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[a4paper,top=17mm,bottom=17mm,left=17mm,right=17mm]{geometry}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{amsmath,amssymb}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,calc,fit}
+\usepackage[hidelinks]{hyperref}
+
+\setlist[itemize]{nosep, leftmargin=*, topsep=4pt, partopsep=0pt, itemsep=3.2pt}
+\setlist[enumerate]{nosep, leftmargin=*, topsep=4pt, partopsep=0pt, itemsep=3.2pt}
+
+\titlespacing*{\section}{0pt}{1.1ex plus 0.2ex minus 0.1ex}{0.5ex plus 0.1ex}
+\titlespacing*{\subsection}{0pt}{0.9ex plus 0.15ex minus 0.1ex}{0.35ex plus 0.1ex}
+\titleformat{\section}{\large\bfseries}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{0.5em}{}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.36\baselineskip}
+\linespread{1.01}
+\captionsetup{font=small,labelfont=bf,skip=5pt}
+\widowpenalty=10000
+\clubpenalty=10000
+
+\lstset{
+    basicstyle=\ttfamily\fontsize{6.3}{7.4}\selectfont,
+    frame=single,
+    breaklines=true,
+    breakatwhitespace=false,
+    columns=fullflexible,
+    keepspaces=true,
+    aboveskip=4pt,
+    belowskip=4pt
+}
+
+\begin{document}
+\sloppy
+
+% ============================================================================
+% MINIMAL HEADER
+% ============================================================================
+\begin{center}
+    {\small\bfseries CSE361 Computer Networking\par}
+\end{center}
+\vspace{2pt}
+\hrule height 0.8pt
+\vspace{5pt}
+
+\begin{center}
+    {\Large\bfseries Reliable Job Dispatch \& Aggregation Protocol with Lease-Fenced Commit (RJDAP-LF v1)\par}
+\end{center}
+\vspace{1pt}
+
+% ============================================================================
+% SECTION 1: INTRODUCTION
+% ============================================================================
+\section{Introduction}
+
+\subsection{Protocol Purpose and Intended Use Case}
+The \textbf{Reliable Job Dispatch \& Aggregation Protocol with Lease-Fenced Commit} (\textbf{RJDAP-LF}, Version 1) is an application-layer protocol designed for the \textit{Distributed Fleet Defense} scenario. A central dispatcher, the \textbf{Command Hub}, partitions a threat-evaluation workload of $N \ge 1,000$ independent, stateless computational tasks across a pool of $W \ge 4$ concurrent worker nodes over UDP. Each task $i \in \{1, \dots, N\}$ specifies a deterministic SHA-256 signature scan over a $64$-nonce interval $[S_i, E_i)$ seeded by a 32-bit session seed. Workers evaluate every nonce $n \in [S_i, E_i)$ by hashing the 12-byte big-endian tuple $(\texttt{Seed}, \texttt{Task\_ID}, n)$, counting digests whose leading byte matches \texttt{Target\_Prefix}, and identifying the nonce that yields the numerically smallest 32-bit digest prefix.
+
+\subsection{Motivation and Design Justification}
+High-throughput task dispatchers avoid TCP when distributing thousands of micro-tasks because per-worker connection state, head-of-line blocking across independent tasks, and stream framing overhead degrade dispatch agility. However, operating directly over UDP exposes the system to silent packet drops, arbitrary reordering, worker crashes, and delayed acknowledgments. Existing lightweight protocols do not directly address stateless compute aggregation over lossy datagrams:
+\begin{itemize}
+    \item \textbf{Comparison with MQTT-SN and CoAP (RFC 7252):} MQTT-SN and CoAP provide general-purpose message-ID deduplication for telemetry sensors, where each sensor originates its own state updates. They lack server-issued task-lease generation numbers; if a central dispatcher reassigns an unacknowledged job from Worker A to Worker B, message-ID matching alone cannot fence off a late computation arriving from Worker A.
+    \item \textbf{Key Mechanisms of RJDAP-LF v1:} RJDAP-LF v1 introduces two domain-specific mechanisms in its 20-byte header and state machine: (1) a \textbf{Monotonic Lease-Fencing Token (\texttt{Fence\_Token})} incremented on every task dispatch or timeout reassignment to reject stale split-brain worker submissions, and (2) an \textbf{Idempotent Result Commit Ledger (IRCL)} paired with \textbf{Status-Coded Re-ACKs (\texttt{COMMITTED} / \texttt{STALE\_FENCE})} that guarantees exactly-once logical result aggregation at the Command Hub even when outbound \texttt{ACK\_RESULT} datagrams are dropped.
+\end{itemize}
+
+\subsection{Design Assumptions, Constraints, and Guarantees}
+\begin{enumerate}
+    \item \textbf{Transport and Sizing Constraints:} RJDAP-LF v1 runs exclusively over UDP sockets without TCP control channels. Every datagram consists of a fixed $20$-byte header followed by a variable-length payload of $0 \le L \le 512$ bytes, bounding total UDP payload size to $532$ bytes ($560$ bytes including 20-byte IPv4 and 8-byte UDP headers) and avoiding IP fragmentation on standard 1500-byte MTU links. Logical payloads larger than $508$ bytes are split at the application layer with \texttt{FRAG\_MORE} (Section~5.4).
+    \item \textbf{Operational Parameters:} The system supports $W \ge 4$ concurrent workers, a task queue of $N \ge 1,000$ tasks, an adaptive server lease timeout $T_{\text{lease}}$ floored at $200\text{ ms}$ (capped at $2,000\text{ ms}$), a dead-worker eviction timeout $T_{\text{dead}}$ (default $1,500\text{ ms}$), a bounded worker retransmission timer starting at $T_{\text{retx}} = 100\text{ ms}$ (capped at $1,000\text{ ms}$, up to $8$ retries), and a periodic keepalive interval $T_{\text{hb}} = 500\text{ ms}$.
+    \item \textbf{Semantics Guarantee vs.\ Physical Execution:} Because workers can crash or stall after computing a task but before their packet reaches the server, \textit{at-least-once physical computation} across the cluster is unavoidable under timeout-driven reassignment. RJDAP-LF v1 guarantees \textbf{exactly-once logical result acceptance and aggregation} at the Command Hub: once a task's result is recorded in the IRCL, subsequent retransmissions or late completions from earlier lease generations never alter the committed result or increment the logical completion counter more than once.
+\end{enumerate}
+
+% ============================================================================
+% SECTION 2: PROTOCOL ARCHITECTURE
+% ============================================================================
+\newpage
+\section{Protocol Architecture}
+
+\subsection{System Entities and Interaction Flow}
+RJDAP-LF v1 comprises two entities communicating over IPv4 UDP sockets (Figure~\ref{fig:arch}):
+\begin{itemize}
+    \item \textbf{Command Hub (Central Server):} Maintains the Worker Registry (\texttt{ALIVE} and \texttt{DEAD} states), the Pending Task Queue ($1,000$ tasks), adaptive per-task Lease Timers ($T_{\text{lease}} \ge 200\text{ ms}$), and the Idempotent Result Commit Ledger (IRCL). It validates incoming packets via IEEE 802.3 CRC-32, registers workers, assigns tasks to idle alive workers with monotonic \texttt{Fence\_Token} values, commits valid results, suppresses duplicates, and runs a bounded drain window broadcasting \texttt{SHUTDOWN} once all $N$ tasks commit.
+    \item \textbf{Worker Nodes (Compute Clients):} Stateless compute processes identified by a 16-bit \texttt{Worker\_ID}. Each worker initiates registration (\texttt{WORKER\_JOIN}), executes dispatched SHA-256 range scans, caches computed results in a local \texttt{Completed\_Cache} keyed by \texttt{Task\_ID}, and retransmits unacknowledged \texttt{TASK\_RESULT} packets with capped exponential backoff until a fence-valid \texttt{ACK\_RESULT} arrives or the retry cap expires.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    font=\footnotesize,
+    subbox/.style={draw=black, thin, fill=white, align=center, minimum height=0.45cm, inner sep=2pt},
+    pkt/.style={-{Stealth[length=2.0mm,width=1.4mm]}, semithick},
+    retx/.style={-{Stealth[length=2.0mm,width=1.4mm]}, semithick, densely dashed}
+]
+    \node[draw=black, thick, rounded corners=3pt, fill=gray!8, minimum width=5.2cm, minimum height=3.2cm] (hub_bg) at (0,0) {};
+    \node[font=\footnotesize\bfseries, anchor=north] at ([yshift=-3pt]hub_bg.north) {Command Hub (UDP Server)};
+    \node[subbox, minimum width=4.8cm] (q_node) at (0, 0.72) {Pending Queue ($N = 1,000$ Tasks)};
+    \node[subbox, minimum width=4.8cm] (lease_node) at (0, 0.14) {Lease Scheduler (\texttt{Attempt}, \texttt{Fence})};
+    \node[subbox, minimum width=4.8cm] (ircl_node) at (0, -0.44) {Commit Ledger (IRCL)};
+    \node[subbox, minimum width=4.8cm] (reg_node) at (0, -1.02) {Worker Registry ($T_{\text{lease}} \ge 200\text{ ms}$)};
+
+    \node[draw=black, thick, rounded corners=3pt, fill=gray!8, minimum width=4.9cm, minimum height=3.2cm] (wrk_bg) at (11.2,0) {};
+    \node[font=\footnotesize\bfseries, anchor=north] at ([yshift=-3pt]wrk_bg.north) {Worker Pool ($W \ge 4$ Clients)};
+    \node[subbox, minimum width=4.5cm] (w1) at (11.2, 0.72) {Worker 1 (\texttt{Completed\_Cache})};
+    \node[subbox, minimum width=4.5cm] (w2) at (11.2, 0.14) {Worker 2 (\texttt{Completed\_Cache})};
+    \node[subbox, minimum width=4.5cm] (w3) at (11.2, -0.44) {Worker 3 (\texttt{Completed\_Cache})};
+    \node[subbox, minimum width=4.5cm] (w4) at (11.2, -1.02) {Worker $W$ (\texttt{Completed\_Cache})};
+
+    \draw[pkt] ([yshift=1.02cm]wrk_bg.west) -- node[above, font=\scriptsize] {\texttt{1. WORKER\_JOIN (SYN)} / \texttt{HEARTBEAT}} ([yshift=1.02cm]hub_bg.east);
+    \draw[pkt] ([yshift=0.42cm]hub_bg.east) -- node[above, font=\scriptsize] {\texttt{2. WORKER\_JOIN (SYN|ACK)}} ([yshift=0.42cm]wrk_bg.west);
+    \draw[pkt] ([yshift=-0.18cm]hub_bg.east) -- node[above, font=\scriptsize] {\texttt{3. TASK\_DISPATCH (Task\_ID, Fence)}} ([yshift=-0.18cm]wrk_bg.west);
+    \draw[pkt] ([yshift=-0.78cm]wrk_bg.west) -- node[above, font=\scriptsize] {\texttt{4. TASK\_RESULT (CRC-32, Fence)}} ([yshift=-0.78cm]hub_bg.east);
+    \draw[retx] ([yshift=-1.32cm]hub_bg.east) -- node[above, font=\scriptsize] {\texttt{5. ACK\_RESULT (COMMITTED | STALE)}} ([yshift=-1.32cm]wrk_bg.west);
+\end{tikzpicture}
+\caption{RJDAP-LF v1 System Architecture and UDP Datagram Exchange Flow.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{Task Lifecycle and Duplicate-Suppression Finite-State Machine (FSM)}
+The protocol maps session initialization to \texttt{WORKER\_JOIN} (\texttt{SYN} $\rightarrow$ \texttt{SYN|ACK}) and task execution to \texttt{TASK\_DISPATCH} $\rightarrow$ \texttt{TASK\_RESULT} $\rightarrow$ \texttt{ACK\_RESULT}, supplemented by \texttt{HEARTBEAT} keepalive and shutdown signaling. Figure~\ref{fig:fsm} shows the server-side per-task FSM:
+\begin{enumerate}
+    \item \textbf{\texttt{QUEUED} $\rightarrow$ \texttt{IN\_FLIGHT}:} When a registered \texttt{ALIVE} worker is idle, the server pops the head of the pending queue, sets $\texttt{Attempt\_Num} = 1$ and $\texttt{Fence\_Token} = 1$, transmits \texttt{TASK\_DISPATCH}, and starts the lease timer.
+    \item \textbf{Timeout Reassignment (\texttt{IN\_FLIGHT} $\rightarrow$ \texttt{IN\_FLIGHT}):} If $T_{\text{lease}}$ expires or the assigned worker is evicted as \texttt{DEAD}, the server revokes the lease, places the task back at the front of the pending queue (oldest first), increments \texttt{Attempt\_Num} and \texttt{Fence\_Token} (saturated at $255$), and dispatches it to another idle worker.
+    \item \textbf{Stale Fence Rejection (\texttt{IN\_FLIGHT} Self-Loop):} If a delayed \texttt{TASK\_RESULT} arrives carrying $\texttt{pkt.Fence\_Token} \ne \texttt{task.Fence\_Token}$ or from a non-owner worker, the server drops the payload, increments \texttt{stale\_results\_fenced}, and sends \texttt{ACK\_RESULT} (\texttt{Flags=ACK|STALE\_FENCE}, \texttt{Status=2}) so the slow worker stops retransmitting.
+    \item \textbf{Authoritative Commit (\texttt{IN\_FLIGHT} $\rightarrow$ \texttt{COMMITTED}):} When a \texttt{TASK\_RESULT} arrives with a valid CRC-32 and matching $\texttt{pkt.Fence\_Token} == \texttt{task.Fence\_Token}$ from the assigned worker, the server writes the entry to the IRCL, transitions the task to \texttt{COMMITTED}, frees the worker slot, and replies with \texttt{ACK\_RESULT} (\texttt{Flags=ACK|COMMITTED}, \texttt{Status=0}).
+    \item \textbf{Idempotent Duplicate Suppression (\texttt{COMMITTED} Self-Loop):} If any subsequent \texttt{TASK\_RESULT} arrives for a \texttt{Task\_ID} already in \texttt{COMMITTED}, the server does not re-execute or re-aggregate the result; it increments \texttt{duplicate\_results\_dropped} and re-transmits \texttt{ACK\_RESULT} (\texttt{Flags=ACK|COMMITTED}, \texttt{Status=1}).
+\end{enumerate}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    font=\footnotesize,
+    state/.style={draw=black, thick, rounded corners=3pt, fill=gray!8, minimum width=2.85cm, minimum height=0.78cm, align=center},
+    trans/.style={-{Stealth[length=2.0mm,width=1.4mm]}, semithick}
+]
+    \node[state] (queued) at (0, 0) {\textbf{QUEUED}\\{\scriptsize $\texttt{Attempt}=0, \texttt{Fence}=0$}};
+    \node[state] (inflight) at (6.4, 0) {\textbf{IN\_FLIGHT}\\{\scriptsize Active Lease $\texttt{Fence}=f$}};
+    \node[state, double, double distance=1.2pt] (committed) at (13.3, 0) {\textbf{COMMITTED (IRCL)}\\{\scriptsize Immutable Logical Result}};
+
+    \draw[trans] (queued) -- node[above, align=center, font=\scriptsize] {Worker Idle\\$\texttt{Attempt}\!+\!\!+, \texttt{Fence}\!+\!\!+$\\TX \texttt{TASK\_DISPATCH}} (inflight);
+    \draw[trans] (inflight) -- node[above, align=center, font=\scriptsize] {RX \texttt{TASK\_RESULT}\\($\texttt{pkt.Fence} == f$)\\Write IRCL; TX \texttt{ACK(0)}} (committed);
+    \draw[trans] ([xshift=-0.65cm]inflight.north) .. controls +(0, 0.95) and +(0, 0.95) .. ([xshift=0.65cm]inflight.north)
+        node[midway, above, align=center, font=\scriptsize] {$t - t_{\text{disp}} \ge T_{\text{lease}}$: Priority re-queue\\$\texttt{Attempt}\!+\!\!+, f \leftarrow f+1$; TX \texttt{TASK\_DISPATCH(RETX)}};
+    \draw[trans] ([xshift=-0.65cm]inflight.south) .. controls +(0, -0.85) and +(0, -0.85) .. ([xshift=0.65cm]inflight.south)
+        node[midway, below, align=center, font=\scriptsize] {RX \texttt{TASK\_RESULT} ($\texttt{pkt.Fence} \ne f$)\\Drop Stale; TX \texttt{ACK\_RESULT(Status=2)}};
+    \draw[trans] ([xshift=-0.75cm]committed.south) .. controls +(0, -0.85) and +(0, -0.85) .. ([xshift=0.75cm]committed.south)
+        node[midway, below, align=center, font=\scriptsize] {RX Duplicate \texttt{TASK\_RESULT}\\Suppress; Re-TX \texttt{ACK\_RESULT(Status=1)}};
+\end{tikzpicture}
+\caption{Command Hub Per-Task Finite-State Machine (FSM) for Lease-Fencing and IRCL Deduplication.}
+\label{fig:fsm}
+\end{figure}
+
+% ============================================================================
+% SECTION 3: MESSAGE FORMATS
+% ============================================================================
+\section{Message Formats}
+
+\subsection{Binary Header Specification}
+All RJDAP-LF v1 messages share a fixed $20$-byte ($160$-bit) binary header serialized in network byte order (big-endian) using the Python \texttt{struct} format string \texttt{"!HBBHIBBHIH"}. Figure~\ref{fig:hdr} shows the 32-bit word alignment and Table~\ref{tab:hdr} lists each field, bit width, byte offset, data type, and valid range.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    font=\scriptsize,
+    field/.style={draw=black, semithick, fill=white, minimum height=0.52cm, align=center, inner sep=1pt}
+]
+    \foreach \b/\x in {0/0, 4/1.5, 8/3.0, 12/4.5, 16/6.0, 24/9.0, 31/11.625} {
+        \node[font=\tiny\ttfamily, anchor=south] at (\x+0.18, 2.74) {\b};
+    }
+    \node[field, minimum width=6.0cm] at (3.0, 2.40) {\texttt{Magic} (16b = \texttt{0x524A})};
+    \node[field, minimum width=1.5cm] at (6.75, 2.40) {\texttt{Ver} (4b)};
+    \node[field, minimum width=1.5cm] at (8.25, 2.40) {\texttt{Type} (4b)};
+    \node[field, minimum width=3.0cm] at (10.5, 2.40) {\texttt{Flags} (8b)};
+    \node[font=\tiny\ttfamily, anchor=east] at (-0.1, 2.40) {Bytes 0--3};
+
+    \node[field, minimum width=6.0cm] at (3.0, 1.88) {\texttt{Worker\_ID} (16b)};
+    \node[field, minimum width=6.0cm] at (9.0, 1.88) {\texttt{Task\_ID} [Bits 31..16] (16b)};
+    \node[font=\tiny\ttfamily, anchor=east] at (-0.1, 1.88) {Bytes 4--7};
+
+    \node[field, minimum width=6.0cm] at (3.0, 1.36) {\texttt{Task\_ID} [Bits 15..0] (16b)};
+    \node[field, minimum width=3.0cm] at (7.5, 1.36) {\texttt{Attempt\_Num} (8b)};
+    \node[field, minimum width=3.0cm] at (10.5, 1.36) {\texttt{Fence\_Token} (8b)};
+    \node[font=\tiny\ttfamily, anchor=east] at (-0.1, 1.36) {Bytes 8--11};
+
+    \node[field, minimum width=6.0cm] at (3.0, 0.84) {\texttt{Payload\_Length} (16b, $0 \dots 512$)};
+    \node[field, minimum width=6.0cm] at (9.0, 0.84) {\texttt{Payload\_Checksum} [Bits 31..16] (16b)};
+    \node[font=\tiny\ttfamily, anchor=east] at (-0.1, 0.84) {Bytes 12--15};
+
+    \node[field, minimum width=6.0cm] at (3.0, 0.32) {\texttt{Payload\_Checksum} [Bits 15..0] (16b)};
+    \node[field, minimum width=6.0cm, fill=gray!12] at (9.0, 0.32) {\texttt{Reserved} (16b = \texttt{0x0000})};
+    \node[font=\tiny\ttfamily, anchor=east] at (-0.1, 0.32) {Bytes 16--19};
+\end{tikzpicture}
+\caption{RJDAP-LF v1 20-Byte Binary Header Layout (32-Bit Word View, Big-Endian).}
+\label{fig:hdr}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\scriptsize
+\caption{RJDAP-LF v1 Binary Header Field Specification (20 Bytes, Struct Format: \texttt{!HBBHIBBHIH})}
+\label{tab:hdr}
+\renewcommand{\arraystretch}{1.04}
+\begin{tabularx}{\textwidth}{@{}l c c c l >{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Field Name} & \textbf{Bits} & \textbf{Byte Offset} & \textbf{Type} & \textbf{Valid Range / Code} & \textbf{Protocol Meaning \& Validation Rule} \\
+\midrule
+\texttt{Magic} & 16 & 0--1 & \texttt{uint16} & \texttt{0x524A} (\texttt{"RJ"}) & Fixed protocol magic identifier; non-matching packets dropped. \\
+\texttt{Version} & 4 & 2 (bits 7--4) & \texttt{uint4} & \texttt{0x1} (Version 1) & High nibble of byte 2; unsupported versions rejected. \\
+\texttt{MsgType} & 4 & 2 (bits 3--0) & \texttt{uint4} & \texttt{0x1}--\texttt{0x5} & Low nibble of byte 2: \texttt{1=JOIN}, \texttt{2=HB}, \texttt{3=DISP}, \texttt{4=RES}, \texttt{5=ACK}. \\
+\texttt{Flags} & 8 & 3 & \texttt{uint8} & \texttt{0x00}--\texttt{0xFF} & Bitmask: \texttt{0x01=SYN}, \texttt{0x02=ACK}, \texttt{0x04=RETRANSMIT}, \texttt{0x08=COMMITTED}, \texttt{0x10=STALE\_FENCE}, \texttt{0x20=FRAG\_MORE}, \texttt{0x40=SHUTDOWN}, \texttt{0x80=ERR}. \\
+\texttt{Worker\_ID} & 16 & 4--5 & \texttt{uint16} & $1 \dots 65,535$ & Unique compute node identifier assigned to the worker. \\
+\texttt{Task\_ID} & 32 & 6--9 & \texttt{uint32} & $0$ or $1 \dots 2^{32}-1$ & Monotonic task identifier ($0$ for session-level join/shutdown). \\
+\texttt{Attempt\_Num} & 8 & 10 & \texttt{uint8} & $0 \dots 255$ & Dispatch attempt counter for this task ($1$ on initial dispatch). \\
+\texttt{Fence\_Token} & 8 & 11 & \texttt{uint8} & $0 \dots 255$ & Authoritative lease-fencing generation token echoed by worker. \\
+\texttt{Payload\_Length} & 16 & 12--13 & \texttt{uint16} & $0 \dots 512$ bytes & Exact byte length of application payload following byte 19. \\
+\texttt{Payload\_Checksum} & 32 & 14--17 & \texttt{uint32} & $0 \dots 2^{32}-1$ & Unsigned IEEE 802.3 CRC-32 (\texttt{zlib.crc32(payload) \& 0xFFFFFFFF}). \\
+\texttt{Reserved} & 16 & 18--19 & \texttt{uint16} & \texttt{0x0000} & Reserved for 32-bit alignment; must be zero on TX and RX. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Message Type Definitions, Payloads, and Checksum Interpretation}
+Table~\ref{tab:msgtypes} defines the five message types and their payload encodings. Unfragmented messages carry $4$ to $16$ bytes of payload ($24$ to $36$ bytes total UDP payload). Logical payloads above $508$ bytes are fragmented across multiple datagrams carrying \texttt{FRAG\_MORE} (\texttt{0x20}) and a $4$-byte sub-header (Section~5.4). On reception, the receiver checks $\texttt{len(raw)} \in [20, 532]$, verifies $\texttt{len(raw)} - 20 == \texttt{Payload\_Length}$, and computes $\text{CRC32}(\texttt{raw}[20:]) \pmod{2^{32}}$; mismatches raise \texttt{ProtocolError} and log \texttt{DROP\_MALFORMED}.
+
+\begin{table}[H]
+\centering
+\scriptsize
+\caption{RJDAP-LF v1 Message Types, Payload Encodings, and Expected Response Behavior}
+\label{tab:msgtypes}
+\renewcommand{\arraystretch}{1.04}
+\begin{tabularx}{\textwidth}{@{}l c c l c >{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Message Type} & \textbf{Code} & \textbf{Dir} & \textbf{Payload Struct} & \textbf{Bytes} & \textbf{Payload Fields \& Expected Protocol Behavior} \\
+\midrule
+\texttt{WORKER\_JOIN} & \texttt{0x01} & W$\leftrightarrow$S & \texttt{!BBH} & 4 & \texttt{Capabilities (B)}, \texttt{Max\_Concurrency (B)}, \texttt{Listen\_Port (H)}. Worker sends \texttt{Flags=SYN}; Server registers worker and replies \texttt{WORKER\_JOIN} with \texttt{Flags=SYN|ACK}. \\
+\texttt{HEARTBEAT} & \texttt{0x02} & W$\leftrightarrow$S & \texttt{!IIBBH} & 12 & \texttt{Timestamp\_ms (I)}, \texttt{Active\_Task\_ID (I)}, \texttt{Load\_Pct (B)}, \texttt{Pad (B)}, \texttt{Reserved (H)}. Worker sends periodic keepalive; Server replies \texttt{Flags=ACK} or broadcasts \texttt{Flags=SHUTDOWN}. \\
+\texttt{TASK\_DISPATCH} & \texttt{0x03} & S$\rightarrow$W & \texttt{!IIII} & 16 & \texttt{Range\_Start (I)}, \texttt{Range\_End (I)}, \texttt{Target\_Prefix (I)}, \texttt{Seed (I)}. Server assigns task with lease $(\texttt{Attempt\_Num}, \texttt{Fence\_Token})$; Worker computes SHA-256 scan and returns \texttt{TASK\_RESULT}. \\
+\texttt{TASK\_RESULT} & \texttt{0x04} & W$\rightarrow$S & \texttt{!IIII} & 16 & \texttt{Matched\_Count (I)}, \texttt{Best\_Nonce (I)}, \texttt{Digest\_Head (I)}, \texttt{Compute\_Time\_us (I)}. Worker submits outcome echoing \texttt{Fence\_Token}; retransmits with capped backoff until \texttt{ACK\_RESULT} arrives. \\
+\texttt{ACK\_RESULT} & \texttt{0x05} & S$\rightarrow$W & \texttt{!BBH} & 4 & \texttt{Status\_Code (B)} (\texttt{0}=Committed, \texttt{1}=Duplicate Re-ACK, \texttt{2}=Stale Fence), \texttt{Reserved (B)}, \texttt{Committed\_Worker\_ID (H)}. Evicts worker's pending retransmission entry. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Worked Sample Encoded Messages}
+\textbf{Sample 1: Initialization (\texttt{WORKER\_JOIN}, 24 Bytes Total):} Worker $1$ registers from port $50001$ (\texttt{0xC351}) with $\texttt{Capabilities}=1$, $\texttt{Max\_Concurrency}=1$, $\texttt{Flags}=\texttt{SYN}$ (\texttt{0x01}), $\texttt{Task\_ID}=0$, $\texttt{Attempt\_Num}=0$, and $\texttt{Fence\_Token}=0$. Payload \texttt{01 01 C3 51} yields CRC-32 \texttt{0x648137A1}:
+\begin{center}
+\scriptsize\ttfamily
+\begin{tabular}{@{}l l@{}}
+Header (20 B)  : & 52 4A 11 01 00 01 00 00 00 00 00 00 00 04 64 81 37 A1 00 00 \\
+Payload (4 B)  : & 01 01 C3 51 \\
+\end{tabular}
+\end{center}
+
+\textbf{Sample 2: Task Data Dispatch (\texttt{TASK\_DISPATCH}, 36 Bytes Total):} Command Hub dispatches $\texttt{Task\_ID}=1$ to $\texttt{Worker\_ID}=1$ with $\texttt{Attempt\_Num}=1$, $\texttt{Fence\_Token}=1$, $\texttt{Flags}=\texttt{0x00}$, $\texttt{Range\_Start}=0$, $\texttt{Range\_End}=64$ (\texttt{0x40}), $\texttt{Target\_Prefix}=235$ (\texttt{0xEB}), and $\texttt{Seed}=2026$ (\texttt{0x07EA}). Payload CRC-32 is \texttt{0x62B3233D}:
+\begin{center}
+\scriptsize\ttfamily
+\begin{tabular}{@{}l l@{}}
+Header (20 B)  : & 52 4A 13 00 00 01 00 00 00 01 01 01 00 10 62 B3 23 3D 00 00 \\
+Payload (16 B) : & 00 00 00 00 00 00 00 40 00 00 00 EB 00 00 07 EA \\
+\end{tabular}
+\end{center}
+
+% ============================================================================
+% SECTION 4: COMMUNICATION PROCEDURES
+% ============================================================================
+\section{Communication Procedures}
+
+\subsection{Session Establishment and Worker Registration}
+A worker binds its UDP socket and sends \texttt{WORKER\_JOIN} with \texttt{Flags=SYN} (\texttt{0x01}), \texttt{Task\_ID=0}, and its 4-byte \texttt{WorkerJoinPayload} (\texttt{Capabilities=1}, \texttt{Max\_Concurrency=1}, \texttt{Listen\_Port}). If no \texttt{SYN|ACK} arrives, it retries with \texttt{Flags=SYN|RETRANSMIT} under capped exponential backoff starting at $100\text{ ms}$ up to $1,000\text{ ms}$.
+
+The Command Hub rejects \texttt{Worker\_ID=0} as malformed. Valid joins create or refresh a \texttt{WorkerSession} in state \texttt{ALIVE}, record the sender address and \texttt{last\_seen} timestamp, and reply with \texttt{WORKER\_JOIN} (\texttt{Flags=SYN|ACK}). Task dispatch starts once \texttt{min\_workers} ($W \ge 4$) distinct workers register. If a worker rejoins after being marked \texttt{DEAD} or after changing its source port, the server releases any task leased to that session back to the front of the pending queue before setting its state to \texttt{ALIVE}.
+
+\subsection{Normal Task Dispatch and Commit Exchange}
+Each worker runs one task at a time. For each idle \texttt{ALIVE} worker, the server pops the head of \texttt{pending\_queue}, increments \texttt{Attempt\_Num} and \texttt{Fence\_Token}, records \texttt{dispatched\_at} (plus \texttt{first\_dispatched\_at} on attempt 1), and sends \texttt{TASK\_DISPATCH}. On receipt, the worker treats dispatch as implicit registration if its join ACK was dropped, ignores leases older than the last $(\texttt{Fence\_Token}, \texttt{Attempt\_Num})$ seen for that \texttt{Task\_ID}, and runs the 64-nonce SHA-256 scan.
+
+The worker caches each 16-byte result in \texttt{Completed\_Cache[Task\_ID]}, stores a \texttt{PendingResultEntry} in \texttt{unacked\_results}, and sends \texttt{TASK\_RESULT} echoing \texttt{Attempt\_Num} and \texttt{Fence\_Token}. While awaiting \texttt{ACK\_RESULT}, the worker keeps sending \texttt{HEARTBEAT} every $500\text{ ms}$ with live \texttt{Active\_Task\_ID} and \texttt{Load\_Pct} ($100$ while busy or waiting for an ACK, $0$ when idle). When the matching \texttt{TASK\_RESULT} arrives, the server commits it to the IRCL, frees the worker slot, replies with \texttt{ACK\_RESULT} (\texttt{Status=0}), and dispatches the next queued task.
+
+\subsection{Error Recovery, Stale Fencing, and Worker Eviction}
+Every $20\text{ ms}$ event-loop tick runs three checks (Figure~\ref{fig:recovery}):
+\begin{enumerate}
+    \item \textbf{Lease Expiration:} Any \texttt{IN\_FLIGHT} task with $t - t_{\text{disp}} \ge T_{\text{lease}}$ has its lease revoked, increments its worker's \texttt{consecutive\_timeouts}, and returns to the front of \texttt{pending\_queue}. The scheduler avoids \texttt{last\_timed\_out\_worker} when another \texttt{ALIVE} worker is free, then re-dispatches with \texttt{Flags=RETRANSMIT} and incremented $(\texttt{Attempt\_Num}, \texttt{Fence\_Token})$.
+    \item \textbf{Dead-Worker Eviction:} If an \texttt{ALIVE} worker sends no valid datagram for $T_{\text{dead}} = 1,500\text{ ms}$, the server marks it \texttt{DEAD}, increments \texttt{dead\_worker\_evictions}, and moves its active task to the front of \texttt{pending\_queue}. Dead workers are skipped until they send a valid packet or rejoin.
+    \item \textbf{Stale Fencing and Duplicate Re-ACKs:} A late \texttt{TASK\_RESULT} carrying an outdated \texttt{Fence\_Token} triggers \texttt{ACK\_RESULT} (\texttt{ACK|STALE\_FENCE}, \texttt{Status=2}) if the task is still \texttt{IN\_FLIGHT} under a newer lease, or \texttt{ACK\_RESULT} (\texttt{ACK|COMMITTED}, \texttt{Status=1}) if the task is already in the IRCL. Either response lets the worker clear \texttt{unacked\_results} and stop retransmitting.
+\end{enumerate}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    font=\scriptsize,
+    msg/.style={-{Stealth[length=1.9mm,width=1.3mm]}, semithick},
+    drop/.style={-{Stealth[length=1.9mm,width=1.3mm]}, semithick, densely dashed},
+    lbl/.style={font=\fontsize{6.4}{7.4}\selectfont, fill=white, inner sep=1.2pt}
+]
+    \node[draw=black, semithick, fill=gray!8, minimum width=2.2cm, minimum height=0.45cm] (w1) at (0,0) {\textbf{Worker 1}};
+    \node[draw=black, semithick, fill=gray!8, minimum width=2.5cm, minimum height=0.45cm] (hub) at (6.3,0) {\textbf{Command Hub}};
+    \node[draw=black, semithick, fill=gray!8, minimum width=2.2cm, minimum height=0.45cm] (w2) at (12.6,0) {\textbf{Worker 2}};
+
+    \draw[gray!60, thin] (w1.south) -- (0,-4.45);
+    \draw[gray!60, thin] (hub.south) -- (6.3,-4.45);
+    \draw[gray!60, thin] (w2.south) -- (12.6,-4.45);
+
+    \draw[msg] (6.3,-0.60) -- node[lbl, above=1.2pt] {\texttt{TASK\_DISPATCH (T1, att=1, fence=1)}} (0,-0.60);
+    \node[lbl, anchor=west] at (0.18,-0.96) {stalls $> T_{\text{lease}}$};
+    \node[lbl, anchor=west] at (6.48,-1.04) {$T_{\text{lease}}$ expires; priority re-queue};
+    \draw[msg] (6.3,-1.44) -- node[lbl, above=1.2pt] {\texttt{TASK\_DISPATCH (T1, att=2, fence=2, RETX)}} (12.6,-1.44);
+    \draw[msg] (0,-1.98) -- node[lbl, above=1.2pt] {late \texttt{TASK\_RESULT (T1, att=1, fence=1)}} (6.3,-1.98);
+    \draw[msg] (6.3,-2.50) -- node[lbl, above=1.2pt] {\texttt{ACK\_RESULT (STALE\_FENCE, status=2)}} (0,-2.50);
+    \draw[msg] (12.6,-3.02) -- node[lbl, above=1.2pt] {\texttt{TASK\_RESULT (T1, att=2, fence=2)}} (6.3,-3.02);
+    \draw[drop] (6.3,-3.48) -- node[lbl, above=1.2pt] {\texttt{ACK\_RESULT (status=0)}} (10.3,-3.48) node[right, lbl] {$\times$ dropped};
+    \draw[msg] (12.6,-3.92) -- node[lbl, above=1.2pt] {\texttt{TASK\_RESULT (T1, att=2, fence=2, RETX)}} (6.3,-3.92);
+    \draw[msg] (6.3,-4.38) -- node[lbl, above=1.2pt] {\texttt{ACK\_RESULT (status=1, IRCL re-ACK)}} (12.6,-4.38);
+\end{tikzpicture}
+\caption{Recovery sequence showing lease-timeout reassignment, stale fence rejection, and dropped-ACK deduplication.}
+\label{fig:recovery}
+\end{figure}
+
+\subsection{Graceful Drain and Session Shutdown}
+Once the $N$-th task commits, the hub records \texttt{completed\_at} and enters a drain window controlled by \texttt{--shutdown-linger-ms} (default $150\text{ ms}$). It broadcasts \texttt{HEARTBEAT} with \texttt{Flags=SHUTDOWN} (\texttt{0x40}) to every registered worker at the start of the window, keeps answering late \texttt{TASK\_RESULT}, \texttt{HEARTBEAT}, or \texttt{WORKER\_JOIN} packets with duplicate re-ACKs followed by a targeted \texttt{SHUTDOWN}, sends a final broadcast when the timer expires, writes JSON and CSV summaries, and closes the socket. Workers receiving \texttt{SHUTDOWN} flush \texttt{unacked\_results}, write their JSON summary, and exit 0. If \texttt{SHUTDOWN} is lost under heavy impairment, the Linux runner sends \texttt{SIGTERM} after 3\,s, which workers catch to write their summary cleanly.
+
+% ============================================================================
+% SECTION 5: RELIABILITY & PERFORMANCE FEATURES
+% ============================================================================
+\section{Reliability \& Performance Features}
+
+\subsection{Adaptive Lease Timeout (Jacobson/Karels RTO)}
+To limit premature reassignments when network delay rises, the Command Hub tracks smoothed RTT (\texttt{srtt}) and variance (\texttt{rttvar}) using the Jacobson/Karels estimator (RFC 6298):
+\begin{equation}
+\text{RTTVAR} \leftarrow \tfrac{3}{4}\text{RTTVAR} + \tfrac{1}{4}|\text{SRTT} - R|, \qquad
+\text{SRTT} \leftarrow \tfrac{7}{8}\text{SRTT} + \tfrac{1}{8}R,
+\end{equation}
+\begin{equation}
+T_{\text{lease}} = \min\!\big(T_{\max},\, \max\!\big(T_{\text{base}},\, \text{SRTT} + 4 \cdot \max(\text{RTTVAR}, 1\text{ ms})\big)\big).
+\end{equation}
+Here $R = t_{\text{commit}} - t_{\text{disp}}$, $T_{\text{base}} = 200\text{ ms}$, and $T_{\max} = \max(10\,T_{\text{base}}, 2.0\text{ s}) = 2,000\text{ ms}$. Updates occur on every first-attempt commit, or on a non-first-attempt commit if \texttt{srtt} is still uninitialized (\texttt{src/rjdap/server.py}, line 676). Before the first sample arrives, consecutive timeout rounds back off as $\min(T_{\max}, T_{\text{base}} \cdot 2^{\min(r,3)})$.
+
+\subsection{Bounded Worker Retransmission and Fence-Aware ACK Validation}
+Each worker caps both the interval and count of \texttt{TASK\_RESULT} retries. After $k$ prior retransmissions, the wait before retry $k+1$ is
+\begin{equation}
+T_{\text{wait}}(k) = \min\!\big(T_{\text{retx},\max},\, T_{\text{retx}} \cdot 2^{\min(k,6)}\big),
+\end{equation}
+with defaults $T_{\text{retx}} = 100\text{ ms}$, $T_{\text{retx},\max} = 1,000\text{ ms}$, and \texttt{max\_retransmissions=8}. When retries run out without an ACK, the worker evicts the entry and increments \texttt{abandoned\_results}. On \texttt{ACK\_RESULT}, the worker verifies \texttt{Status\_Code} $\in \{0,1,2\}$ and checks the fence before eviction: status \texttt{0}/\texttt{1} evicts only if $\texttt{pkt.Fence\_Token} \ge \texttt{entry.Fence\_Token}$, and status \texttt{2} evicts only if both $\texttt{entry.Attempt\_Num} \le \texttt{pkt.Attempt\_Num}$ and $\texttt{entry.Fence\_Token} \le \texttt{pkt.Fence\_Token}$.
+
+\subsection{Priority Re-Queueing and Healthy-Worker Selection}
+Both timeout checks and dead-worker eviction sort reclaimed tasks by \texttt{first\_dispatched\_at} (oldest first) and insert them at the front of \texttt{pending\_queue} instead of appending behind unstarted jobs. The scheduler sorts idle \texttt{ALIVE} workers by $(\texttt{consecutive\_timeouts}, \texttt{last\_dispatched\_at}, \texttt{worker\_id})$ and skips \texttt{last\_timed\_out\_worker} when another healthy worker is available.
+
+\subsection{Multi-Datagram Payload Fragmentation (\texttt{FRAG\_MORE})}
+Every datagram stays within \texttt{Payload\_Length} $\le 512$ bytes. \texttt{fragment\_payload()} splits logical payloads $L \in (508, 32512]$ bytes into $M = \lceil L / 508 \rceil \le 64$ fragments. Each fragment sets \texttt{Flag.FRAG\_MORE} (\texttt{0x20}), preserves $(\texttt{MsgType}, \texttt{Worker\_ID}, \texttt{Task\_ID}, \texttt{Attempt\_Num}, \texttt{Fence\_Token})$, and prepends a 4-byte big-endian \texttt{!HH} sub-header carrying $(\texttt{Frag\_Index}, \texttt{Frag\_Total})$ before up to $508$ data bytes. \texttt{FragmentReassembler} keys buffers by that 5-tuple, handles out-of-order arrivals, rejects conflicting duplicates, ignores identical duplicates, caps active buffers at $16$ (pre-sweeping expired buffers first), expires incomplete buffers after $200\text{ ms}$, and keeps a $200\text{ ms}$ tombstone cache (up to $16$ entries) so late duplicates cannot reopen a finished message.
+
+\subsection{Cross-Platform Socket Resilience and Saturation Guards}
+On Windows, sending UDP to a closed local port raises \texttt{ConnectionResetError} (\texttt{WinError 10054}) on subsequent \texttt{recvfrom()} calls. Server and worker wrap \texttt{sendto()} and \texttt{recvfrom()} in \texttt{OSError} handlers, count errors (\texttt{socket\_errors\_handled}, \texttt{socket\_send\_errors}, \texttt{socket\_recv\_errors}), throttle repeated receive errors, and keep running when peers crash. Because \texttt{Attempt\_Num} and \texttt{Fence\_Token} are 8-bit fields, the server saturates both at $255$ (\texttt{saturation\_guard\_hits}) rather than wrapping to $0$.
+
+% ============================================================================
+% SECTION 6: EXPERIMENTAL EVALUATION PLAN
+% ============================================================================
+\section{Experimental Evaluation Plan}
+
+\subsection{Testbed Topology and Software Environment}
+Impairment testing isolates the Command Hub inside a Linux network namespace (\texttt{rjdap\_hub}, \texttt{veth\_hub} at \texttt{10.200.0.1/24}) connected by a virtual Ethernet pair to the host (\texttt{veth\_host} at \texttt{10.200.0.2/24}) where the four workers run. Applying \texttt{tc qdisc netem} on \texttt{veth\_hub} egress impairs only server-to-worker traffic.
+
+The 30 committed runs in \texttt{results/} (\texttt{20261206\_182700}--\texttt{20261206\_183427}, commit \texttt{fc2abcb}) ran on WSL2 kernel \texttt{6.18.58.1-microsoft-standard-WSL2}, where \texttt{tc netem loss <pct>\% seed <SEED>} succeeded. Earlier code verification also used native Ubuntu 22.04.5 LTS (\texttt{6.8.0-149-generic}, \texttt{iproute2-5.15.0}, Python \texttt{3.10.12}), and a follow-up check ran \texttt{scripts/verify\_linux.sh} on WSL2 Ubuntu 26.04 LTS (\texttt{6.18.33.2-microsoft-standard-WSL2}, \texttt{tcpdump 4.99.6}, \texttt{TShark 4.6.4}). On Windows, \texttt{tests/test\_fault\_injection.py} provides a deterministic loopback UDP impairment proxy; Clumsy or WSL2 can be used for manual testing.
+
+\subsection{Scenarios, Exact \texttt{tc netem} Commands, and Acceptance Criteria}
+Table~\ref{tab:scenarios} lists the four required Project 2 scenarios plus two optional intermediate loss-sweep points (\texttt{loss2}, \texttt{loss5}). Every run uses $N = 1,000$ tasks, $W = 4$ workers, deterministic workload seeds \texttt{2026--2030}, and \texttt{--max-runtime 120}. An \texttt{EXIT} trap removes the qdisc (\texttt{tc qdisc del dev veth\_hub root}) and deletes the namespace after each run. If an older \texttt{iproute2} build rejects \texttt{seed <SEED>}, \texttt{run\_experiment.sh} falls back to unseeded \texttt{netem loss <pct>\%} while keeping the RJDAP workload seed deterministic.
+
+\begin{table}[H]
+\centering
+\scriptsize
+\caption{RJDAP-LF v1 Test Scenarios, Exact Linux \texttt{tc netem} Commands (\texttt{veth\_hub} Egress), and Acceptance Criteria.}
+\label{tab:scenarios}
+\renewcommand{\arraystretch}{1.04}
+\begin{tabularx}{\textwidth}{@{}l l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Scenario} & \textbf{ID} & \textbf{Impairment Command} & \textbf{Acceptance Criteria} \\
+\midrule
+Baseline (LAN) & \texttt{baseline} & None & 1,000/1,000 committed; 0 duplicates; 0 malformed packets. \\
+Worker Crash & \texttt{crash} & \texttt{SIGKILL} Worker 1 after $\ge 50$ \texttt{TASK\_RESULT} TX & Hub detects timeout, reassigns pending tasks to Workers 2--4; 100\% complete. \\
+Severe Loss & \texttt{loss} & \texttt{tc qdisc add dev veth\_hub root netem loss 10\% seed \$SEED} & Duplicate suppression triggers; every task committed once (1,000/1,000). \\
+Delayed ACKs & \texttt{delay} & \texttt{tc qdisc add dev veth\_hub root netem delay 150ms} & Workers handle delayed ACKs without crashing or infinite retries. \\
+Loss Sweep (opt.) & \texttt{loss2}, \texttt{loss5} & \texttt{netem loss 2\%} / \texttt{5\% seed \$SEED} & Intermediate points (0\%, 2\%, 5\%, 10\%) for loss-curve plots. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Metrics, 5-Repeat Results, Variance, and Reproducible Pipeline}
+Each run writes \texttt{server.log}, \texttt{worker\_1..4.log}, JSON summaries, \texttt{run\_summary.csv}, \texttt{tasks.csv}, \texttt{netem\_applied.txt}, \texttt{meta.txt}, and \texttt{capture.pcap} (recorded on \texttt{veth\_host} via \texttt{tcpdump -i veth\_host -nn -U -s 0 -w capture.pcap "udp port 9999"}, giving 5 captures per scenario vs.\ the minimum of 2). Four scripts reproduce verification and summaries: \texttt{scripts/netem/run\_all.sh 5} (and \texttt{run\_loss\_sweep.sh 5}), \texttt{scripts/analysis/verify\_logs.py} (625/625 passing checks), \texttt{scripts/audit\_pcap.py} (105,132 packets, 0 errors), and \texttt{scripts/analysis/aggregate.py} + \texttt{plot\_results.py} (7 deterministic PNG figures). Table~\ref{tab:stats} reports min/median/max across all four mandatory metrics.
+
+\begin{table}[H]
+\centering
+\scriptsize
+\caption{Campaign Results Across 30 \texttt{tc netem} Runs ($n = 5$ Seeds per Scenario, from \texttt{results/summary/scenario\_stats.csv}).}
+\label{tab:stats}
+\renewcommand{\arraystretch}{1.04}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}l r r r r@{}}
+\toprule
+\textbf{Scenario} & \textbf{Completion Time (ms)} & \textbf{Reassigned Tasks} & \textbf{Duplicates Dropped} & \textbf{Worker Idle Time (ms)} \\
+ & \textbf{min / median / max} & \textbf{min / median / max} & \textbf{min / median / max} & \textbf{min / median / max} \\
+\midrule
+\texttt{baseline} & 148.6 / 154.7 / 166.4 & 0 / 0 / 0 & 0 / 0 / 0 & 138.1 / 144.1 / 155.5 \\
+\texttt{crash} & 240.0 / 241.5 / 246.7 & 1 / 1 / 1 & 0 / 0 / 0 & 226.5 / 228.2 / 232.6 \\
+\texttt{loss2} & 1,132.5 / 1,157.0 / 1,176.2 & 18 / 19 / 20 & 21 / 24 / 25 & 1,122.5 / 1,146.8 / 1,166.0 \\
+\texttt{loss5} & 2,418.0 / 2,773.9 / 3,420.2 & 44 / 47 / 61 & 47 / 49 / 51 & 2,407.3 / 2,751.5 / 3,444.5 \\
+\texttt{loss} & 4,503.4 / 5,332.7 / 5,926.6 & 82 / 95 / 111 & 95 / 106 / 125 & 4,492.4 / 5,361.8 / 5,915.2 \\
+\texttt{delay} & 37,828.4 / 37,839.8 / 37,843.9 & 0 / 0 / 0 & 1,000 / 1,000 / 1,000 & 37,809.2 / 37,819.0 / 37,824.6 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\textbf{Variance and observed edge cases:} Completion time varies by only 15--18\,ms in \texttt{baseline} and \texttt{delay} because execution is deterministic and packet loss is zero. Under 5\% and 10\% loss, spread grows to 1,002\,ms and 1,423\,ms because each dropped dispatch adds a full $\sim$200\,ms lease timeout (and back-to-back drops on the tail task compound linearly). In \texttt{loss}/\texttt{loss5}, mean \texttt{worker\_idle\_time\_ms} can exceed \texttt{total\_completion\_time\_ms}: in \texttt{loss\_seed2026}, Worker~2 missed the first \texttt{SHUTDOWN} broadcast under 10\% loss and waited through the 150\,ms drain window (\texttt{active\_session\_ms=5495.7} vs.\ completion \texttt{5332.7}). In \texttt{crash}, \texttt{reassigned\_task\_count=1} and \texttt{dead\_worker\_evictions=0} because each worker holds one task and the remaining three finish in $\sim$242\,ms (before \texttt{worker\_dead\_ms=1500}). In \texttt{delay}, \texttt{150\,ms} one-way delay exceeds the \texttt{100\,ms} worker retransmit timer but stays below the \texttt{200\,ms} lease floor, producing 1,000 duplicate re-ACKs and 0 reassignments; workers record \texttt{acks\_received=499} out of 500 TX because \texttt{SHUTDOWN} arrives before the final delayed ACK. Across all 30 runs, \texttt{stale\_results\_fenced=0} because killed workers cannot send late replies, dropped dispatches never run, and dropped ACKs arrive after commit (yielding \texttt{status=1}); \texttt{status=2} is covered in the unit/proxy suite.
+
+% ============================================================================
+% SECTION 7: EXAMPLE USE CASE WALKTHROUGH
+% ============================================================================
+\section{Example Use Case Walkthrough}
+
+\subsection{End-to-End Session Trace with Fault Recovery}
+Table~\ref{tab:walkthrough} traces a two-worker session on \texttt{CommandHubServer} (\texttt{seed=2026}, Tasks~1 and 2) exercising registration, normal commit, lease-timeout reassignment, stale fence rejection (\texttt{status=2}), dropped-ACK duplicate suppression (\texttt{status=1}), and shutdown. Neither the late Worker~1 reply nor Worker~2's retransmission alters Task~1's IRCL entry (\texttt{best\_nonce=0x1C}, \texttt{digest\_head=0x090C8190}).
+
+\begin{table}[H]
+\centering
+\fontsize{6.6}{7.8}\selectfont
+\caption{End-to-End RJDAP-LF v1 Session Walkthrough (Live \texttt{CommandHubServer}, \texttt{seed=2026}).}
+\label{tab:walkthrough}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\textwidth}{@{}r c l c c c l >{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{\#} & \textbf{Dir} & \textbf{MsgType (Flags)} & \textbf{W} & \textbf{T} & \textbf{Att/Fnc} & \textbf{CRC-32} & \textbf{Server State Transition \& Action} \\
+\midrule
+1 & RX & \texttt{WORKER\_JOIN (0x01)} & 1 & 0 & 0/0 & \texttt{0x648137A1} & Register Worker 1 (\texttt{ALIVE}); reply \texttt{SYN|ACK (0x03)}. \\
+2 & RX & \texttt{WORKER\_JOIN (0x01)} & 2 & 0 & 0/0 & \texttt{0xFD88661B} & Register Worker 2; quorum met; dispatch T1$\rightarrow$W1, T2$\rightarrow$W2. \\
+3 & TX & \texttt{TASK\_DISPATCH (0x00)} & 1 & 1 & 1/1 & \texttt{0x62B3233D} & T1 enters \texttt{IN\_FLIGHT} on W1; 200\,ms lease starts. \\
+4 & RX & \texttt{TASK\_RESULT (0x00)} & 2 & 2 & 1/1 & \texttt{0xF486E58D} & W2 solves T2; commit T2 to IRCL; TX \texttt{ACK(0)}. \\
+5 & TX & \texttt{TASK\_DISPATCH (0x04)} & 2 & 1 & 2/2 & \texttt{0x62B3233D} & W1 stalls $>200$\,ms; T1 priority re-queued, reassigned to W2. \\
+6 & RX & \texttt{TASK\_RESULT (0x00)} & 1 & 1 & 1/1 & \texttt{0xC59A0A14} & Late W1 result arrives with stale \texttt{Fence=1} $\ne$ active \texttt{2}. \\
+7 & TX & \texttt{ACK\_RESULT (0x12)} & 1 & 1 & 1/2 & \texttt{0x654376BB} & \texttt{stale\_results\_fenced=1}; send \texttt{STALE\_FENCE (status=2)}. \\
+8 & RX & \texttt{TASK\_RESULT (0x00)} & 2 & 1 & 2/2 & \texttt{0xB29D3A82} & Authoritative W2 result (\texttt{Fence=2}); commit T1 to IRCL. \\
+9 & TX & \texttt{ACK\_RESULT (0x0A)} & 2 & 1 & 2/2 & \texttt{0xCF4ABE30} & \texttt{RESULT\_COMMITTED (status=0)}; simulated lost in transit. \\
+10 & RX & \texttt{TASK\_RESULT (0x04)} & 2 & 1 & 2/2 & \texttt{0xB29D3A82} & W2 timer fires; retransmits T1 with \texttt{RETRANSMIT}. \\
+11 & TX & \texttt{ACK\_RESULT (0x0A)} & 2 & 1 & 2/2 & \texttt{0x77F6D955} & IRCL hit; \texttt{duplicate\_results\_dropped=1}; TX \texttt{status=1}. \\
+12 & TX & \texttt{HEARTBEAT (0x40)} & 1,2 & 0 & 0/0 & \texttt{0x7BD5C66F} & 2/2 committed; broadcast \texttt{SHUTDOWN} across drain window. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Captured \texttt{.pcap} Excerpt (\texttt{loss\_seed2026} and \texttt{crash\_seed2026})}
+The \texttt{TShark 4.6.4} excerpt below shows \texttt{task\_id=42} in \texttt{results/loss\_seed2026\_20261206\_182735/capture.pcap}. Attempt~1 to Worker~4 appears only in \texttt{server.log} (\texttt{16:27:36.270298Z}), confirming \texttt{netem} dropped it on \texttt{veth\_hub} egress. After 215.9\,ms, Frame~266 reassigns \texttt{task\_id=42} to Worker~1 (\texttt{attempt=2}, \texttt{fence=2}, \texttt{flags=0x04}). Frame~272 submits the result (\texttt{75\,\textmu s}), its \texttt{status=0} ACK (\texttt{16:27:36.486669Z}, \texttt{crc=0x5643EF8A}) is also dropped by \texttt{netem}, Frame~376 retransmits the identical cached payload (\texttt{crc=0x6AD3EC3D}), and Frame~377 returns \texttt{status=1} (\texttt{crc=0xEEFF88EF}, \texttt{committed\_worker=1}).
+
+\begin{lstlisting}
+$ tshark -r results/loss_seed2026_20261206_182735/capture.pcap \
+    -Y "frame.number==266 || frame.number==272 || frame.number==376 || frame.number==377" \
+    -T fields -e frame.number -e frame.time_relative -e ip.src -e udp.srcport -e ip.dst -e udp.dstport -e udp.length -e data.data
+266  0.430821000  10.200.0.1  9999   10.200.0.2  54196  44  524a130400010000002a0202001068883c00000000000a4000000a8000000014000007ea
+272  0.431225000  10.200.0.2  54196  10.200.0.1  9999   44  524a140000010000002a020200106ad3ec3d00000000000100000a50029442710000004b
+376  0.537944000  10.200.0.2  54196  10.200.0.1  9999   44  524a140400010000002a020200106ad3ec3d00000000000100000a50029442710000004b
+377  0.538319000  10.200.0.1  9999   10.200.0.2  54196  32  524a150a00010000002a02020004eeff88ef000001000001
+\end{lstlisting}
+
+In \texttt{results/crash\_seed2026\_20261206\_182717/capture.pcap}, \texttt{task\_id=245} shows the same lease handoff after \texttt{SIGKILL} terminates Worker~1 (\texttt{16:27:18.172294895Z}): Frame~738 dispatches \texttt{att=1/fnc=1} to Worker~1 (\texttt{crc=0xB733001C}); 203.90\,ms later, Frame~3007 reassigns the identical payload to Worker~3 (\texttt{att=2/fnc=2}, \texttt{flags=0x04}); Frames~3008 and 3009 complete the result and commit ACK (\texttt{status=0}, \texttt{cw=3}, \texttt{crc=0xB84D8EA6}).
+
+\begin{lstlisting}
+$ tshark -r results/crash_seed2026_20261206_182717/capture.pcap \
+    -Y "frame.number==738 || frame.number==3007 || frame.number==3008 || frame.number==3009" \
+    -T fields -e frame.number -e frame.time_relative -e ip.src -e udp.srcport -e ip.dst -e udp.dstport -e udp.length -e data.data
+738   0.036989000  10.200.0.1  9999   10.200.0.2  40931  44  524a13000001000000f501010010b733001c000000003d0000003d40000000df000007ea
+3007  0.240886000  10.200.0.1  9999   10.200.0.2  38215  44  524a13040003000000f502020010b733001c000000003d0000003d40000000df000007ea
+3008  0.241126000  10.200.0.2  38215  10.200.0.1  9999   44  524a14000003000000f502020010c6dcaebc00000000000000003d180089d90800000037
+3009  0.241299000  10.200.0.1  9999   10.200.0.2  38215  32  524a150a0003000000f502020004b84d8ea6000000000003
+\end{lstlisting}
+
+\end{document}

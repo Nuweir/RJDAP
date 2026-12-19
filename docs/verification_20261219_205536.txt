@@ -1,0 +1,55 @@
+RJDAP-LF Linux verification  (2026-12-19T18:55:36Z)
+--- environment ---
+OS:      Ubuntu 26.04 LTS
+Kernel:  6.18.33.2-microsoft-standard-WSL2
+Python:  Python 3.14.4
+tc:      tc utility, iproute2-6.19.0, libbpf 1.6.3
+tcpdump: tcpdump version 4.99.6
+tshark:  Running as user "root" and group "root". This could be dangerous.
+git:     commit  on 
+tree:    clean (code is exactly the committed version)
+--- code checks ---
+[PASS] Python >= 3.10
+        Ran 74 tests in 2.446s
+        
+        OK
+[PASS] unit tests pass
+[PASS] Phase 1 localhost baseline script passes
+--- tools ---
+[PASS] tool present: ip
+[PASS] tool present: tc
+[PASS] tool present: tcpdump
+--- scenario: baseline (seed 2026) ---
+[PASS] baseline: runner exit code 0
+[PASS] baseline: 1000/1000 tasks committed
+[PASS] baseline: per-worker completions sum to 1000 (nothing counted twice)
+        reassigned=0  duplicates_dropped=0  completion_ms=146.614
+[PASS] baseline: zero reassignments, zero duplicates
+[PASS] baseline: capture.pcap written
+[PASS] baseline: no leftover namespace, veth or tcpdump
+--- scenario: crash (seed 2026) ---
+[PASS] crash: runner exit code 0
+[PASS] crash: 1000/1000 tasks committed
+[PASS] crash: per-worker completions sum to 1000 (nothing counted twice)
+        reassigned=1  duplicates_dropped=0  completion_ms=263.039
+[PASS] crash: Worker 1 killed, 1 task(s) reassigned, all completed
+[PASS] crash: capture.pcap written
+[PASS] crash: no leftover namespace, veth or tcpdump
+--- scenario: loss (seed 2026) ---
+[PASS] loss: runner exit code 0
+[PASS] loss: 1000/1000 tasks committed
+[PASS] loss: per-worker completions sum to 1000 (nothing counted twice)
+        reassigned=103  duplicates_dropped=116  completion_ms=5698.96
+[PASS] loss: duplicate suppression triggered (116 results dropped)
+[PASS] loss: capture.pcap written
+[PASS] loss: no leftover namespace, veth or tcpdump
+--- scenario: delay (seed 2026) ---
+[PASS] delay: runner exit code 0
+[PASS] delay: 1000/1000 tasks committed
+[PASS] delay: per-worker completions sum to 1000 (nothing counted twice)
+        reassigned=0  duplicates_dropped=1000  completion_ms=37722.498
+[PASS] delay: all 4 workers finished and wrote summaries
+[PASS] delay: capture.pcap written
+[PASS] delay: no leftover namespace, veth or tcpdump
+=== RESULT: 30 passed, 0 failed ===
+Report saved to: /tmp/rjdap_verify/docs/verification_20261219_205536.txt

@@ -1,7 +1,18 @@
-Test machine: native dual-boot Ubuntu (not a VM)
-OS:       Ubuntu 22.04.5 LTS
+Campaign dataset (results/, 30 runs at commit fc2abcb, 2026-12-06):
+Kernel:   6.18.58.1-microsoft-standard-WSL2 (tc netem loss seed supported)
+
+Phase 2 verification run (docs/verification_20261219_205536.txt):
+OS:       Ubuntu 26.04 LTS (WSL2)
+Kernel:   6.18.33.2-microsoft-standard-WSL2
+Python:   3.14.4
+tc:       iproute2-6.19.0, libbpf 1.6.3
+tcpdump:  4.99.6
+TShark:   4.6.4
+
+Earlier native Linux check:
+OS:       Ubuntu 22.04.5 LTS (native dual-boot)
 Kernel:   6.8.0-149-generic
 Python:   3.10.12
 tc:       iproute2-5.15.0, libbpf 0.5.0
 tcpdump:  4.99.1
-TShark:   3.6.2 (Wireshark, Git v3.6.2 packaged as 3.6.2-2)
+TShark:   3.6.2

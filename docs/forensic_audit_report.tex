@@ -1,0 +1,238 @@
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[a4paper,top=18mm,bottom=18mm,left=18mm,right=18mm]{geometry}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{amsmath,amssymb}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+
+\setlist[itemize]{nosep, leftmargin=*, topsep=4pt, partopsep=0pt, itemsep=3.5pt}
+\setlist[enumerate]{nosep, leftmargin=*, topsep=4pt, partopsep=0pt, itemsep=3.5pt}
+
+\titlespacing*{\section}{0pt}{1.8ex plus 0.3ex minus 0.1ex}{0.8ex plus 0.15ex}
+\titlespacing*{\subsection}{0pt}{1.3ex plus 0.2ex minus 0.1ex}{0.5ex plus 0.1ex}
+\titleformat{\section}{\large\bfseries}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{0.5em}{}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.50\baselineskip}
+\linespread{1.03}
+\captionsetup{font=small,labelfont=bf,skip=6pt}
+\widowpenalty=10000
+\clubpenalty=10000
+
+\lstset{
+    basicstyle=\ttfamily\fontsize{6.6}{7.8}\selectfont,
+    frame=single,
+    breaklines=true,
+    breakatwhitespace=false,
+    columns=fullflexible,
+    keepspaces=true,
+    aboveskip=5pt,
+    belowskip=5pt
+}
+
+\begin{document}
+\sloppy
+
+\begin{center}
+    {\small\bfseries CSE361 Computer Networking\par}
+\end{center}
+\vspace{2pt}
+\hrule height 0.8pt
+\vspace{6pt}
+
+\begin{center}
+    {\Large\bfseries RJDAP-LF v1: Packet Capture and Log Forensic Audit\par}
+    \vspace{2pt}
+    {\small Wire-level verification across all 30 \texttt{tc netem} runs (December 6, 2026 campaign)\par}
+\end{center}
+\vspace{2pt}
+
+\section{Audit Scope and Environment}
+This report checks the 30 committed \texttt{tc netem} runs in \texttt{results/} (\texttt{20261206\_182700} to \texttt{20261206\_183427}, git commit \texttt{fc2abcb}). Six scenarios ran with five deterministic workload seeds (\texttt{2026--2030}) each: four required scenarios (\texttt{baseline}, \texttt{crash}, \texttt{loss} at 10\%, \texttt{delay} at 150\,ms outbound) and two optional loss-sweep points (\texttt{loss2} at 2\%, \texttt{loss5} at 5\%). Each run dispatched 1,000 SHA-256 range-scan tasks (\texttt{range\_size=64}) from the Command Hub inside the \texttt{rjdap\_hub} namespace (\texttt{veth\_hub}, \texttt{10.200.0.1:9999}) to four workers on the host side (\texttt{veth\_host}, \texttt{10.200.0.2}).
+
+All 30 runs recorded \texttt{kernel=6.18.58.1-microsoft-standard-WSL2} in \texttt{meta.txt}, \texttt{server\_exit\_code=0}, and \texttt{workers\_stopped\_by\_runner=none}. Captures were recorded on \texttt{veth\_host} using \texttt{tcpdump -i veth\_host -nn -U -s 0 -w capture.pcap "udp port 9999"}. Full-corpus parsing used \texttt{scripts/audit\_pcap.py} (Python stdlib libpcap decoder), with selected recovery frames cross-checked via \texttt{TShark 4.6.4}.
+
+\begin{table}[H]
+\centering
+\scriptsize
+\caption{RJDAP-LF v1 20-byte header (\texttt{!HBBHIBBHIH}) and 4-byte \texttt{ACK\_RESULT} payload (\texttt{!BBH}) validation rules.}
+\label{tab:wire_rules}
+\renewcommand{\arraystretch}{1.08}
+\begin{tabularx}{\textwidth}{@{}l c l >{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Offset} & \textbf{Size} & \textbf{Field} & \textbf{Valid Values and Validation Rule} \\
+\midrule
+0--1   & 2\,B & \texttt{Magic}            & \texttt{0x524A} (\texttt{"RJ"}). \\
+2      & 1\,B & \texttt{Ver\_Type}        & High nibble \texttt{0x1} (v1); low nibble \texttt{0x1--0x5} (JOIN, HB, DISPATCH, RESULT, ACK). \\
+3      & 1\,B & \texttt{Flags}            & Bitmask: \texttt{0x01} SYN, \texttt{0x02} ACK, \texttt{0x04} RETRANSMIT, \texttt{0x08} COMMITTED, \texttt{0x10} STALE\_FENCE, \texttt{0x20} FRAG\_MORE, \texttt{0x40} SHUTDOWN, \texttt{0x80} ERR. \\
+4--5   & 2\,B & \texttt{Worker\_ID}       & Registered worker identifier (\texttt{1--4} in this campaign). \\
+6--9   & 4\,B & \texttt{Task\_ID}         & \texttt{0} for session control or \texttt{1--1000} for work units. \\
+10     & 1\,B & \texttt{Attempt\_Num}     & Dispatch attempt counter (\texttt{0--255}; \texttt{1} on first dispatch). \\
+11     & 1\,B & \texttt{Fence\_Token}     & Monotonic lease-fencing token (\texttt{0--255}); increments on reassignment. \\
+12--13 & 2\,B & \texttt{Payload\_Length}  & \texttt{0--512}\,B; unfragmented messages are 4\,B (JOIN/ACK), 12\,B (HB), or 16\,B (DISPATCH/RESULT). \\
+14--17 & 4\,B & \texttt{Payload\_Checksum}& IEEE 802.3 CRC-32 over bytes \texttt{20..(20 + Payload\_Length)}. \\
+18--19 & 2\,B & \texttt{Reserved}         & Must be \texttt{0x0000}. \\
+\midrule
+20     & 1\,B & \texttt{status\_code}     & \texttt{ACK\_RESULT} only: \texttt{0}=COMMITTED, \texttt{1}=DUPLICATE\_REACK, \texttt{2}=STALE\_FENCE. \\
+21     & 1\,B & \texttt{reserved}         & \texttt{ACK\_RESULT} only: must be \texttt{0x00}. \\
+22--23 & 2\,B & \texttt{committed\_worker}& \texttt{ACK\_RESULT} only: winning worker ID. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Full-Corpus Reconciliation (30 Runs, 105,132 Packets)}
+Across all 30 captures, \texttt{scripts/audit\_pcap.py} decoded \textbf{105,132} UDP packets on port 9999 with \textbf{0} magic, version, message-type, reserved-byte, payload-length, or CRC-32 errors. Every run committed 1,000/1,000 tasks exactly once, matching the 625/625 passing checks in \texttt{results/summary/verification\_report.csv}.
+
+\begin{table}[H]
+\centering
+\scriptsize
+\caption{Per-run summary statistics from \texttt{results/summary/scenario\_stats.csv} ($n=5$ seeds per scenario).}
+\label{tab:audit_summary}
+\renewcommand{\arraystretch}{1.08}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}l r r r r r r@{}}
+\toprule
+\textbf{Scenario} & \textbf{Completion (ms)} & \textbf{Throughput} & \textbf{Med.\ p50 / p99 / Max} & \textbf{Reass.} & \textbf{Dups} & \textbf{Worker Idle (ms)} \\
+ & \textbf{min / med / max} & \textbf{med (t/s)} & \textbf{Latency (ms)} & \textbf{min / med / max} & \textbf{min / med / max} & \textbf{min / med / max} \\
+\midrule
+\texttt{baseline} & 148.6 / 154.7 / 166.4     & 6,465.5 & 0.55 / 0.78 / 1.19     & 0 / 0 / 0       & 0 / 0 / 0         & 138.1 / 144.1 / 155.5 \\
+\texttt{crash}    & 240.0 / 241.5 / 246.7     & 4,140.1 & 0.42 / 0.72 / 203.84   & 1 / 1 / 1       & 0 / 0 / 0         & 226.5 / 228.2 / 232.6 \\
+\texttt{loss2}    & 1,132.5 / 1,157.0 / 1,176.2 & 864.3 & 0.26 / 210.45 / 427.08 & 18 / 19 / 20    & 21 / 24 / 25      & 1,122.5 / 1,146.8 / 1,166.0 \\
+\texttt{loss5}    & 2,418.0 / 2,773.9 / 3,420.2 & 360.5 & 0.24 / 261.87 / 551.05 & 44 / 47 / 61    & 47 / 49 / 51      & 2,407.3 / 2,751.5 / 3,444.5 \\
+\texttt{loss}     & 4,503.4 / 5,332.7 / 5,926.6 & 187.5 & 0.30 / 224.84 / 632.28 & 82 / 95 / 111   & 95 / 106 / 125    & 4,492.4 / 5,361.8 / 5,915.2 \\
+\texttt{delay}    & 37,828.4 / 37,839.8 / 37,843.9 & 26.4 & 151.22 / 152.51 / 153.56 & 0 / 0 / 0     & 1,000 / 1,000 / 1,000 & 37,809.2 / 37,819.0 / 37,824.6 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+Table~\ref{tab:recon30} compares packet counts and protocol counters between each \texttt{capture.pcap} and \texttt{server.log} / \texttt{server\_summary.json}. In \texttt{baseline} (3,016), \texttt{crash} (3,017), and \texttt{delay} (5,620), capture counts match server TX+RX line counts identically. In \texttt{loss2}, \texttt{loss5}, and \texttt{loss}, \texttt{capture.pcap} contains fewer packets than \texttt{server.log} because \texttt{tc netem} drops outbound datagrams on \texttt{veth\_hub} egress before they reach the capture point on \texttt{veth\_host}.
+
+\begin{table}[H]
+\centering
+\fontsize{6.9}{8.2}\selectfont
+\caption{All 30 runs reconciled by \texttt{scripts/audit\_pcap.py}: \texttt{capture.pcap} vs.\ \texttt{server.log} and \texttt{server\_summary.json}.}
+\label{tab:recon30}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}l r r r r r r r r r r@{}}
+\toprule
+\textbf{Run ID} & \textbf{.pcap} & \textbf{Log} & \textbf{Errs} & \textbf{.pcap} & \textbf{Sum.} & \textbf{.pcap} & \textbf{.pcap} & \textbf{Sum.} & \textbf{.pcap} & \textbf{Sum.} \\
+ & \textbf{Pkts} & \textbf{TX+RX} & & \textbf{Reass.} & \textbf{Reass.} & \textbf{ACK\,0} & \textbf{ACK\,1} & \textbf{Dup} & \textbf{ACK\,2} & \textbf{Stale} \\
+\midrule
+\texttt{baseline\_seed2026\_20261206\_182700} & 3,016 & 3,016 & 0 & 0 & 0 & 1,000 & 0 & 0 & 0 & 0 \\
+\texttt{baseline\_seed2027\_20261206\_182703} & 3,016 & 3,016 & 0 & 0 & 0 & 1,000 & 0 & 0 & 0 & 0 \\
+\texttt{baseline\_seed2028\_20261206\_182707} & 3,016 & 3,016 & 0 & 0 & 0 & 1,000 & 0 & 0 & 0 & 0 \\
+\texttt{baseline\_seed2029\_20261206\_182710} & 3,016 & 3,016 & 0 & 0 & 0 & 1,000 & 0 & 0 & 0 & 0 \\
+\texttt{baseline\_seed2030\_20261206\_182714} & 3,016 & 3,016 & 0 & 0 & 0 & 1,000 & 0 & 0 & 0 & 0 \\
+\midrule
+\texttt{crash\_seed2026\_20261206\_182717} & 3,017 & 3,017 & 0 & 1 & 1 & 1,000 & 0 & 0 & 0 & 0 \\
+\texttt{crash\_seed2027\_20261206\_182721} & 3,017 & 3,017 & 0 & 1 & 1 & 1,000 & 0 & 0 & 0 & 0 \\
+\texttt{crash\_seed2028\_20261206\_182724} & 3,017 & 3,017 & 0 & 1 & 1 & 1,000 & 0 & 0 & 0 & 0 \\
+\texttt{crash\_seed2029\_20261206\_182728} & 3,017 & 3,017 & 0 & 1 & 1 & 1,000 & 0 & 0 & 0 & 0 \\
+\texttt{crash\_seed2030\_20261206\_182731} & 3,017 & 3,017 & 0 & 1 & 1 & 1,000 & 0 & 0 & 0 & 0 \\
+\midrule
+\texttt{delay\_seed2026\_20261206\_182821} & 5,620 & 5,620 & 0 & 0 & 0 & 1,000 & 1,000 & 1,000 & 0 & 0 \\
+\texttt{delay\_seed2027\_20261206\_182902} & 5,620 & 5,620 & 0 & 0 & 0 & 1,000 & 1,000 & 1,000 & 0 & 0 \\
+\texttt{delay\_seed2028\_20261206\_182944} & 5,620 & 5,620 & 0 & 0 & 0 & 1,000 & 1,000 & 1,000 & 0 & 0 \\
+\texttt{delay\_seed2029\_20261206\_183025} & 5,620 & 5,620 & 0 & 0 & 0 & 1,000 & 1,000 & 1,000 & 0 & 0 \\
+\texttt{delay\_seed2030\_20261206\_183107} & 5,620 & 5,620 & 0 & 0 & 0 & 1,000 & 1,000 & 1,000 & 0 & 0 \\
+\midrule
+\texttt{loss2\_seed2026\_20261206\_183340} & 3,053 & 3,100 & 0 & 19 & 20 & 973 & 24 & 24 & 0 & 0 \\
+\texttt{loss2\_seed2027\_20261206\_183344} & 3,057 & 3,100 & 0 & 17 & 18 & 975 & 25 & 25 & 0 & 0 \\
+\texttt{loss2\_seed2028\_20261206\_183349} & 3,054 & 3,095 & 0 & 19 & 19 & 979 & 21 & 21 & 0 & 0 \\
+\texttt{loss2\_seed2029\_20261206\_183353} & 3,056 & 3,099 & 0 & 17 & 19 & 976 & 24 & 24 & 0 & 0 \\
+\texttt{loss2\_seed2030\_20261206\_183358} & 3,055 & 3,097 & 0 & 18 & 19 & 978 & 22 & 23 & 0 & 0 \\
+\midrule
+\texttt{loss5\_seed2026\_20261206\_183402} & 3,113 & 3,225 & 0 & 61 & 61 & 954 & 46 & 49 & 0 & 0 \\
+\texttt{loss5\_seed2027\_20261206\_183409} & 3,095 & 3,192 & 0 & 40 & 44 & 948 & 49 & 50 & 0 & 0 \\
+\texttt{loss5\_seed2028\_20261206\_183414} & 3,103 & 3,209 & 0 & 53 & 55 & 955 & 45 & 48 & 0 & 0 \\
+\texttt{loss5\_seed2029\_20261206\_183421} & 3,101 & 3,193 & 0 & 44 & 45 & 953 & 47 & 47 & 0 & 0 \\
+\texttt{loss5\_seed2030\_20261206\_183427} & 3,128 & 3,229 & 0 & 45 & 47 & 951 & 49 & 51 & 0 & 0 \\
+\midrule
+\texttt{loss\_seed2026\_20261206\_182735} & 3,219 & 3,442 & 0 & 88 & 94 & 888 & 112 & 125 & 0 & 0 \\
+\texttt{loss\_seed2027\_20261206\_182744} & 3,213 & 3,405 & 0 & 85 & 95 & 915 & 84 & 95 & 0 & 0 \\
+\texttt{loss\_seed2028\_20261206\_182754} & 3,208 & 3,433 & 0 & 104 & 111 & 904 & 96 & 106 & 0 & 0 \\
+\texttt{loss\_seed2029\_20261206\_182803} & 3,194 & 3,394 & 0 & 78 & 82 & 903 & 97 & 115 & 0 & 0 \\
+\texttt{loss\_seed2030\_20261206\_182811} & 3,218 & 3,430 & 0 & 92 & 102 & 904 & 96 & 103 & 0 & 0 \\
+\midrule
+\textbf{Total (30 runs)} & \textbf{105,132} & \textbf{106,908} & \textbf{0} & \textbf{785} & \textbf{836} & \textbf{29,156} & \textbf{5,837} & \textbf{5,906} & \textbf{0} & \textbf{0} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Packet-Level Excerpts}
+
+\subsection{Baseline (\texttt{baseline\_seed2026\_20261206\_182700}, \texttt{task\_id=1})}
+Frames 9, 12, and 17 capture the normal three-packet lifecycle. Every CRC-32 matches \texttt{server.log} verbatim, and Frame 17 returns \texttt{status\_code=0} with \texttt{committed\_worker=1}.
+
+\begin{lstlisting}
+F9  t=0.000897s 10.200.0.1:9999  -> 10.200.0.2:43765 TASK_DISPATCH flags=0x00 w=1 att=1 fnc=1 len=36 crc=0x62B3233D
+    52 4A 13 00 00 01 00 00 00 01 01 01 00 10 62 B3 23 3D 00 00 | 00 00 00 00 00 00 00 40 00 00 00 EB 00 00 07 EA
+F12 t=0.001153s 10.200.0.2:43765 -> 10.200.0.1:9999  TASK_RESULT   flags=0x00 w=1 att=1 fnc=1 len=36 crc=0x66260A60
+    52 4A 14 00 00 01 00 00 00 01 01 01 00 10 66 26 0A 60 00 00 | 00 00 00 00 00 00 00 1C 09 0C 81 90 00 00 00 51
+F17 t=0.001483s 10.200.0.1:9999  -> 10.200.0.2:43765 ACK_RESULT    flags=0x0A w=1 att=1 fnc=1 len=24 crc=0x5643EF8A status=0 cw=1
+    52 4A 15 0A 00 01 00 00 00 01 01 01 00 04 56 43 EF 8A 00 00 | 00 00 00 01
+\end{lstlisting}
+
+\subsection{Worker Crash (\texttt{crash\_seed2026\_20261206\_182717}, \texttt{task\_id=245})}
+\texttt{kill\_event.txt} logs \texttt{SIGKILL} on Worker~1 at \texttt{2026-12-06T16:27:18.172294895Z}, 2.58\,ms after \texttt{task\_id=245} was dispatched to Worker~1 (\texttt{16:27:18.169716Z}). After the 200\,ms lease expires, Frame 3007 reassigns the identical payload (\texttt{crc=0xB733001C}) to Worker~3 with \texttt{Attempt=2}, \texttt{Fence=2}, and \texttt{Flags=0x04} (\texttt{RETRANSMIT}). All four frames were cross-checked with \texttt{TShark 4.6.4}.
+
+\begin{lstlisting}
+tshark -r results/crash_seed2026_20261206_182717/capture.pcap -Y "frame.number==738 || frame.number==3007 || frame.number==3008 || frame.number==3009" \
+  -T fields -e frame.number -e frame.time_relative -e ip.src -e udp.srcport -e ip.dst -e udp.dstport -e udp.length -e data.data
+738   0.036989000 10.200.0.1 9999  10.200.0.2 40931 44 524a13000001000000f501010010b733001c000000003d0000003d40000000df000007ea
+3007  0.240886000 10.200.0.1 9999  10.200.0.2 38215 44 524a13040003000000f502020010b733001c000000003d0000003d40000000df000007ea
+3008  0.241126000 10.200.0.2 38215 10.200.0.1 9999  44 524a14000003000000f502020010c6dcaebc00000000000000003d180089d90800000037
+3009  0.241299000 10.200.0.1 9999  10.200.0.2 38215 32 524a150a0003000000f502020004b84d8ea6000000000003
+\end{lstlisting}
+
+\subsection{Severe Loss (\texttt{loss\_seed2026\_20261206\_182735}, \texttt{task\_id=42})}
+Task~42 undergoes both a dropped dispatch and a dropped commit ACK in the same trace. Attempt~1 to Worker~4 appears only in \texttt{server.log} (\texttt{16:27:36.270298Z}), proving \texttt{netem} dropped it on \texttt{veth\_hub} egress. Worker~1 receives Attempt~2 (Frame 266), submits its result (Frame 272, \texttt{Compute\_Time\_us=0x4B=75}), sends a live \texttt{HEARTBEAT} while awaiting the dropped \texttt{status=0} ACK (Frames 369/371), and retransmits the exact cached payload (Frame 376, identical \texttt{crc=0x6AD3EC3D} and \texttt{75\,\textmu s}). Frame 377 replies with \texttt{status=1} (\texttt{DUPLICATE\_SUPPRESSED\_REACK}).
+
+\begin{lstlisting}
+tshark -r results/loss_seed2026_20261206_182735/capture.pcap -Y "frame.number==266 || frame.number==272 || frame.number==376 || frame.number==377" \
+  -T fields -e frame.number -e frame.time_relative -e ip.src -e udp.srcport -e ip.dst -e udp.dstport -e udp.length -e data.data
+266   0.430821000 10.200.0.1 9999  10.200.0.2 54196 44 524a130400010000002a0202001068883c00000000000a4000000a8000000014000007ea
+272   0.431225000 10.200.0.2 54196 10.200.0.1 9999  44 524a140000010000002a020200106ad3ec3d00000000000100000a50029442710000004b
+376   0.537944000 10.200.0.2 54196 10.200.0.1 9999  44 524a140400010000002a020200106ad3ec3d00000000000100000a50029442710000004b
+377   0.538319000 10.200.0.1 9999  10.200.0.2 54196 32 524a150a00010000002a02020004eeff88ef000001000001
+
+[server.log lines absent from capture.pcap (dropped by tc netem on veth_hub egress)]
+2026-12-06T16:27:36.270298Z | dir=TX | dst=10.200.0.2:60614 | type=TASK_DISPATCH | flags=0x00 | worker_id=4 | task_id=42 | attempt=1 | fence=1 | crc32=0x68883C00 | note=DISPATCH_ATTEMPT_1_FENCE_1
+2026-12-06T16:27:36.486669Z | dir=TX | dst=10.200.0.2:54196 | type=ACK_RESULT    | flags=0x0A | worker_id=1 | task_id=42 | attempt=2 | fence=2 | crc32=0x5643EF8A | note=RESULT_COMMITTED
+\end{lstlisting}
+
+\subsection{Delayed ACKs (\texttt{delay\_seed2026\_20261206\_182821}, \texttt{task\_id=1})}
+Every task follows the same five-packet sequence because the 100\,ms worker retransmit timer fires before the 150\,ms outbound ACK arrives. No task times out (\texttt{reassigned\_task\_count=0}), and no worker abandons a result.
+
+\begin{lstlisting}
+F13 t=0.151370s 10.200.0.1:9999  -> 10.200.0.2:52537 TASK_DISPATCH flags=0x00 w=1 att=1 fnc=1 len=36 crc=0x62B3233D
+F24 t=0.152120s 10.200.0.2:52537 -> 10.200.0.1:9999  TASK_RESULT   flags=0x00 w=1 att=1 fnc=1 len=36 crc=0x86F3E37E
+F27 t=0.254687s 10.200.0.2:52537 -> 10.200.0.1:9999  TASK_RESULT   flags=0x04 w=1 att=1 fnc=1 len=36 crc=0x86F3E37E
+F36 t=0.303232s 10.200.0.1:9999  -> 10.200.0.2:52537 ACK_RESULT    flags=0x0A w=1 att=1 fnc=1 len=24 crc=0x5643EF8A status=0 cw=1
+F43 t=0.405459s 10.200.0.1:9999  -> 10.200.0.2:52537 ACK_RESULT    flags=0x0A w=1 att=1 fnc=1 len=24 crc=0xEEFF88EF status=1 cw=1
+\end{lstlisting}
+
+\section{Why Certain Counters Are Zero in the \texttt{netem} Campaign}
+\begin{itemize}
+    \item \textbf{\texttt{ACK\_RESULT status=2} (\texttt{STALE\_FENCE}):} Triggers only when a task is reassigned to a newer \texttt{Fence\_Token} and the slow primary worker's result arrives before the new attempt commits. In \texttt{delay}, the 150\,ms one-way delay stays below the 200\,ms lease floor, so no task times out. In \texttt{loss}, \texttt{netem} sits only on hub egress, so a dropped dispatch never runs on the worker, and a dropped ACK arrives after commit (yielding \texttt{status=1}). In \texttt{crash}, \texttt{SIGKILL} terminates Worker~1 before it can reply. Status-2 handling (\texttt{0x12}) is covered in \texttt{tests/test\_protocol.py} and \texttt{tests/test\_phase2\_reliability.py}.
+    \item \textbf{\texttt{dead\_worker\_evictions=0} in \texttt{crash}:} Each worker executes one task at a time (\texttt{Max\_Concurrency=1}), and the three surviving workers finish all 1,000 tasks in 240--247\,ms, well before \texttt{worker\_dead\_ms=1500}. Only Worker~1's single in-flight task times out at 200\,ms and gets reassigned.
+    \item \textbf{\texttt{fragments\_sent=0}:} Standard messages carry 4--16\,B payloads. Multi-datagram \texttt{FRAG\_MORE} fragmentation and reassembly are verified in \texttt{tests/test\_fragmentation.py}.
+    \item \textbf{Mean \texttt{worker\_idle\_time\_ms} above \texttt{total\_completion\_time\_ms} in \texttt{loss}/\texttt{loss5}:} In \texttt{loss\_seed2026}, Worker~2 missed the initial \texttt{SHUTDOWN} broadcast under 10\% loss and exited on the final broadcast after the 150\,ms drain window (\texttt{active\_session\_ms=5495.666}, vs.\ \texttt{total\_completion\_time\_ms=5332.704}), lifting the 4-worker mean idle time to 5,361.788\,ms.
+    \item \textbf{\texttt{acks\_received=499} per worker in \texttt{delay\_seed2026}:} Each worker sent 250 initial results and 250 retransmissions (500 total), and \texttt{SHUTDOWN} arrived while the final delayed ACK was still in flight. Zero results were abandoned.
+\end{itemize}
+
+\end{document}
